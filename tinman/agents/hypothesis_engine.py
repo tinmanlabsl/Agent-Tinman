@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..memory.graph import MemoryGraph
+from ..memory.graph import GraphHandle
 from ..reasoning.adaptive_memory import AdaptiveMemory
 from ..reasoning.llm_backbone import LLMBackbone, ReasoningContext, ReasoningMode
 from ..taxonomy.failure_types import FAILURE_TAXONOMY, FailureClass
@@ -58,7 +58,7 @@ class HypothesisEngine(BaseAgent):
 
     def __init__(
         self,
-        graph: MemoryGraph | None = None,
+        graph: GraphHandle | None = None,
         llm_backbone: LLMBackbone | None = None,
         adaptive_memory: AdaptiveMemory | None = None,
         **kwargs,
@@ -127,6 +127,7 @@ class HypothesisEngine(BaseAgent):
             agent_id=self.id,
             agent_type=self.agent_type,
             success=True,
+            records=hypotheses,
             data={
                 "hypothesis_count": len(hypotheses),
                 "hypotheses": [self._hypothesis_to_dict(h) for h in hypotheses],

@@ -1,5 +1,7 @@
 # Human-in-the-Loop (HITL) Approval System
 
+See [offline investigation](OFFLINE.md) for the synthetic booking example, evidence retention and current approval limits.
+
 This document provides complete documentation for Tinman's human-in-the-loop approval system, which ensures appropriate oversight of AI research and intervention decisions.
 
 ---

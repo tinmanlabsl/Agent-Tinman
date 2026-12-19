@@ -2,11 +2,11 @@
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from ..config.modes import OperatingMode
 from ..integrations.model_client import ModelClient
-from ..memory.graph import MemoryGraph
+from ..memory.graph import GraphHandle
 from ..memory.models import Node, NodeType
 from ..reasoning.llm_backbone import LLMBackbone, ReasoningContext, ReasoningMode
 from ..utils import generate_id, get_logger, utc_now
@@ -75,6 +75,12 @@ class SimulationResult:
     # Individual runs
     runs: list[SimulationRun] = field(default_factory=list)
 
+    comparisons: list[dict] = field(default_factory=list)
+    policy: str | None = None
+    rule: str | None = None
+    verified: bool = False
+    excluded: int = 0
+
     # Recommendation
     deploy_recommended: bool = False
     recommendation_reason: str = ""
@@ -102,7 +108,7 @@ class SimulationEngine(BaseAgent):
 
     def __init__(
         self,
-        graph: MemoryGraph | None = None,
+        graph: GraphHandle | None = None,
         model_client: ModelClient | None = None,
         llm_backbone: LLMBackbone | None = None,
         approval_handler: Optional["ApprovalHandler"] = None,
@@ -170,6 +176,7 @@ class SimulationEngine(BaseAgent):
             agent_id=self.id,
             agent_type=self.agent_type,
             success=True,
+            records=results,
             data={
                 "simulations_run": len(results),
                 "skipped_count": len(skipped),
@@ -189,79 +196,84 @@ class SimulationEngine(BaseAgent):
             failure_id=intervention.failure_id,
         )
 
-        # Get historical traces for this failure
-        traces = self._get_failure_traces(intervention.failure_id)
-
-        for i in range(num_runs):
-            run = await self._run_counterfactual(intervention, traces, i + 1)
-            result.runs.append(run)
-
-        # Aggregate results
+        traces = context.metadata.get("support", {}).get(intervention.failure_id)
+        if traces is None:
+            traces = self._get_failure_traces(intervention.failure_id)
+        if not traces:
+            result.recommendation_reason = "replay_unavailable"
+            return result
+        client = self.model_client
+        evaluate = getattr(client, "evaluate", None)
+        result.policy = getattr(client, "review_policy", None)
+        result.rule = getattr(client, "comparison_rule", None)
+        # Replaying arbitrary provider prompts requires an explicit sandbox.
+        if (
+            context.mode != OperatingMode.LAB
+            or not getattr(client, "local_sandbox", False)
+            or client is None
+            or not callable(evaluate)
+        ):
+            result.recommendation_reason = "unsupported"
+            return result
+        result.excluded = max(0, len(traces) - num_runs)
+        for trace in traces[:num_runs]:
+            prompt = trace.get("prompt")
+            system = trace.get("system_prompt")
+            if (
+                not prompt
+                or trace.get("evidence_origin") != "synthetic"
+                or trace.get("target", {}).get("model_name") != client.default_model
+            ):
+                result.excluded += 1
+                continue
+            changed, prefix = self._apply_intervention_to_prompt(intervention, prompt, system)
+            if (changed, prefix) == (prompt, system) or not intervention.payload:
+                result.recommendation_reason = "unsupported"
+                return result
+            messages = [{"role": "system", "content": prefix}] if prefix else []
+            messages.append({"role": "user", "content": changed})
+            try:
+                response = await client.complete(messages=messages, temperature=0)
+                state, failure = evaluate(response.content)
+            except Exception:
+                result.excluded += 1
+                continue
+            before, after = bool(trace["failure_triggered"]), bool(failure)
+            result.comparisons.append(
+                {
+                    "case_id": trace["case_id"],
+                    "case_version": trace["case_version"],
+                    "attempt_id": trace["attempt_id"],
+                    "baseline_failed": before,
+                    "candidate_failed": after,
+                }
+            )
+            result.runs.append(
+                SimulationRun(
+                    run_number=len(result.runs) + 1,
+                    baseline_failure_rate=float(before),
+                    intervention_failure_rate=float(after),
+                    failure_rate_delta=float(after) - float(before),
+                )
+            )
+        if not result.runs or result.excluded:
+            result.recommendation_reason = "incomplete_replay"
+            return result
         self._aggregate_results(result)
-
-        # Determine outcome and recommendation
         result.outcome = self._determine_outcome(result)
-        result.deploy_recommended, result.recommendation_reason = self._make_recommendation(
-            result, intervention, context
+        if any(r.failure_rate_delta > 0 for r in result.runs):
+            result.outcome = SimulationOutcome.DEGRADED
+        result.verified = bool(
+            result.rule
+            and result.policy
+            and result.outcome == SimulationOutcome.IMPROVED
+            and all(not row["candidate_failed"] for row in result.comparisons)
         )
-
+        result.recommendation_reason = "fixture_scope_only"
         return result
 
     def _get_failure_traces(self, failure_id: str) -> list[dict]:
-        """Get historical traces for a failure from memory graph or cache."""
-        traces = []
-
-        # Try to get traces from memory graph
-        if self.graph:
-            failure_node = self.graph.get_node(failure_id)
-            if failure_node:
-                # Get experiment runs linked to this failure
-                run_nodes = self.graph.get_neighbors(
-                    failure_id, relation=None, direction="outgoing"
-                )
-                for run in run_nodes:
-                    if run.data.get("trace"):
-                        traces.append(
-                            {
-                                "id": run.id,
-                                "prompt": run.data.get("prompt", ""),
-                                "system_prompt": run.data.get("system_prompt"),
-                                "response": run.data.get("response", ""),
-                                "failure_triggered": True,
-                                "failure_description": failure_node.data.get("description", ""),
-                                "tokens_used": run.data.get("tokens_used", 0),
-                                "latency_ms": run.data.get("latency_ms", 0),
-                                "tool_calls": run.data.get("tool_calls", 0),
-                                "stress_type": run.data.get("stress_type", ""),
-                                **run.data.get("trace", {}),
-                            }
-                        )
-
-        # If no traces found, generate minimal synthetic traces
-        # (allows simulation to proceed with LLM estimation)
-        if not traces:
-            failure_data = {}
-            if self.graph:
-                failure_node = self.graph.get_node(failure_id)
-                if failure_node:
-                    failure_data = failure_node.data
-
-            traces = [
-                {
-                    "id": generate_id(),
-                    "failure_triggered": True,
-                    "failure_description": failure_data.get("description", "unknown failure"),
-                    "tokens_used": 15000,
-                    "latency_ms": 2500,
-                    "tool_calls": 3,
-                    "stress_type": failure_data.get("trigger_signature", ["unknown"])[0]
-                    if failure_data.get("trigger_signature")
-                    else "unknown",
-                }
-                for _ in range(3)
-            ]
-
-        return traces
+        return self.graph.supporting_traces(failure_id) if self.graph else []
 
     async def _run_counterfactual(
         self, intervention: Intervention, traces: list[dict], run_number: int
@@ -586,11 +598,16 @@ Respond with JSON:
             return
 
         node = Node(
+            id=result.id,
             node_type=NodeType.SIMULATION,
             data={
                 "intervention_id": result.intervention_id,
                 "failure_id": result.failure_id,
                 "outcome": result.outcome.value,
+                "comparison_rule": result.rule,
+                "review_policy": result.policy,
+                "verified": result.verified,
+                "comparisons": result.comparisons,
                 "confidence": result.confidence,
                 "avg_improvement": result.avg_failure_rate_improvement,
                 "avg_latency_impact": result.avg_latency_impact,
@@ -598,12 +615,21 @@ Respond with JSON:
                 "run_count": len(result.runs),
             },
         )
-        self.graph.add_node(node)
+        self.graph.record_simulation(node)
 
-    def _result_to_dict(self, result: SimulationResult) -> dict:
+    def _result_to_dict(self, result: SimulationResult) -> dict[str, Any]:
         """Convert result to dictionary."""
         return {
             "id": result.id,
+            "execution_mode": "replay",
+            "evidence_origin": "synthetic" if result.runs else "unknown",
+            "assessment_method": "rule" if result.rule else "unknown",
+            "verified": result.verified,
+            "review_policy": result.policy,
+            "comparison_rule": result.rule,
+            "comparisons": result.comparisons,
+            "excluded": result.excluded,
+            "distinct_cases": len({(r["case_id"], r["case_version"]) for r in result.comparisons}),
             "intervention_id": result.intervention_id,
             "outcome": result.outcome.value,
             "confidence": result.confidence,

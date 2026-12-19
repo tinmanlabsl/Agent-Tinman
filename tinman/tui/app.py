@@ -1084,6 +1084,7 @@ class TinmanApp(App):
         # Update summary
         try:
             summary = (
+                f"{results.get('evidence_origin','unknown')} | {'partial' if results.get('partial') else 'complete'} | "
                 f"Hypotheses: {len(hypotheses)} | Experiments: {len(results.get('experiments', []))} | "
                 f"Failures: {len(failures)} | Interventions: {len(interventions)}"
             )

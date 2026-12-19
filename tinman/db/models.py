@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     JSON,
@@ -18,11 +19,13 @@ from sqlalchemy import (
     Text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 JSONType = JSON().with_variant(JSONB, "postgresql")
-from sqlalchemy.orm import declarative_base, relationship
 
-Base = declarative_base()
+
+class Base(DeclarativeBase):
+    pass
 
 
 def generate_uuid():
@@ -39,7 +42,7 @@ class NodeModel(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
     valid_from = Column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
     valid_to = Column(DateTime(timezone=True), nullable=True)
-    data = Column(JSONType, nullable=False, default=dict)
+    data: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False, default=dict)
 
     __table_args__ = (
         CheckConstraint(
@@ -66,7 +69,7 @@ class EdgeModel(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
     valid_from = Column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
     valid_to = Column(DateTime(timezone=True), nullable=True)
-    edge_metadata = Column(JSONType, nullable=True)
+    edge_metadata: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
 
     src_node = relationship("NodeModel", foreign_keys=[src_id])
     dst_node = relationship("NodeModel", foreign_keys=[dst_id])
@@ -313,3 +316,11 @@ class ModelVersionModel(Base):
     registered_at = Column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
 
     __table_args__ = (Index("idx_model_versions_version", "version"),)
+
+
+class ReplayEvidence(Base):
+    """Restricted synthetic material, deliberately outside the reportable graph."""
+
+    __tablename__ = "replay_evidence"
+    attempt_id = Column(UUID(as_uuid=False), ForeignKey("nodes.id"), primary_key=True)
+    trace: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False)

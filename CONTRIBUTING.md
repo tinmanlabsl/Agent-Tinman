@@ -44,8 +44,8 @@ This project is a public good, free and open source. We expect all contributors 
 
 ```bash
 # Fork and clone
-git clone https://github.com/YOUR_USERNAME/agent_tinman.git
-cd agent_tinman
+git clone https://github.com/YOUR_USERNAME/Agent-Tinman.git
+cd Agent-Tinman
 
 # Set up development environment
 python -m venv .venv
@@ -73,8 +73,8 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 ### 1. Clone and Install
 
 ```bash
-git clone https://github.com/oliveskin/agent_tinman.git
-cd agent_tinman
+git clone https://github.com/tinmanlabsl/Agent-Tinman.git
+cd Agent-Tinman
 
 python -m venv .venv
 source .venv/bin/activate
@@ -824,8 +824,8 @@ git push origin v0.2.0
 
 ## Questions?
 
-- **Bug reports:** [Open an issue](https://github.com/oliveskin/agent_tinman/issues)
-- **Feature requests:** [Open a discussion](https://github.com/oliveskin/agent_tinman/discussions)
+- **Bug reports:** [Open an issue](https://github.com/tinmanlabsl/Agent-Tinman/issues)
+- **Feature requests:** [Open a discussion](https://github.com/tinmanlabsl/Agent-Tinman/discussions)
 - **Security issues:** Email maintainers directly
 
 Thank you for contributing to Tinman!

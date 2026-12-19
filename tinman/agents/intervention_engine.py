@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from ..config.modes import OperatingMode
 from ..core.risk_evaluator import RiskEvaluator, RiskTier
-from ..memory.graph import MemoryGraph
+from ..memory.graph import GraphHandle
 from ..reasoning.llm_backbone import LLMBackbone, ReasoningContext, ReasoningMode
 from ..taxonomy.failure_types import FailureClass, Severity
 from ..utils import generate_id, get_logger
@@ -189,7 +189,7 @@ class InterventionEngine(BaseAgent):
 
     def __init__(
         self,
-        graph: MemoryGraph | None = None,
+        graph: GraphHandle | None = None,
         risk_evaluator: RiskEvaluator | None = None,
         llm_backbone: LLMBackbone | None = None,
         approval_handler: Optional["ApprovalHandler"] = None,
@@ -239,6 +239,7 @@ class InterventionEngine(BaseAgent):
             agent_id=self.id,
             agent_type=self.agent_type,
             success=True,
+            records=interventions,
             data={
                 "intervention_count": len(interventions),
                 "by_risk_tier": self._count_by_risk_tier(interventions),
@@ -560,7 +561,8 @@ Generate 2-3 intervention options with concrete implementation details.""",
         self.graph.record_intervention(
             failure_id=intervention.failure_id,
             intervention_type=intervention.intervention_type.value,
-            payload=intervention.payload,
+            intervention_id=intervention.id,
+            payload={},
             expected_gains=intervention.expected_gains,
             expected_regressions=intervention.expected_regressions,
             risk_tier=intervention.risk_tier.value,
@@ -585,33 +587,48 @@ Generate 2-3 intervention options with concrete implementation details.""",
         context: AgentContext,
         intervention: Intervention,
         skip_approval: bool = False,
+        *,
+        sandbox: "LocalTarget | None" = None,
+        approval_timeout: int = 300,
     ) -> dict[str, Any]:
-        """
-        Deploy an intervention with approval flow.
-
-        This is the critical HITL point - deploying interventions
-        can affect production systems and requires human approval.
-
-        Args:
-            context: Agent context with mode info
-            intervention: The intervention to deploy
-            skip_approval: Skip approval check (use with caution!)
-
-        Returns:
-            Dict with deployment status and details
-        """
+        """Plan only by default. The optional target is a local reversible fixture."""
         result = {
             "intervention_id": intervention.id,
-            "status": "pending",
+            "status": "proposed",
             "approved": False,
             "deployed": False,
+            "applied": False,
             "error": None,
         }
+        if sandbox is not None and (
+            type(sandbox) is not LocalTarget or context.mode != OperatingMode.LAB
+        ):
+            return dict(result, status="rejected")
+        if approval_timeout <= 0:
+            return dict(result, status="rejected", error="expired")
 
-        # Check if approval is required
-        requires_approval = intervention.requires_approval and not skip_approval
+        def fingerprint() -> str:
+            import hashlib
+            import json
+            from dataclasses import asdict
 
-        if requires_approval and self.approval_handler:
+            binding = [
+                asdict(intervention),
+                context.mode.value,
+                context.session_id,
+                (sandbox.id, sandbox.revision) if sandbox else None,
+            ]
+            return hashlib.sha256(
+                json.dumps(binding, sort_keys=True, allow_nan=False).encode()
+            ).hexdigest()
+
+        digest = fingerprint()
+        if intervention.risk_tier == RiskTier.BLOCK:
+            return dict(result, status="rejected")
+        if intervention.requires_approval or sandbox is not None:
+            if skip_approval or not self.approval_handler:
+                return dict(result, status="rejected", error="approval_required")
+            result["status"] = "awaiting_approval"
             # Calculate estimated effect from expected gains
             expected_effect = sum(intervention.expected_gains.values()) / max(
                 len(intervention.expected_gains), 1
@@ -629,9 +646,13 @@ Generate 2-3 intervention options with concrete implementation details.""",
                 is_reversible=intervention.reversible,
                 rollback_plan=rollback_plan,
                 estimated_effect=expected_effect,
+                plan_digest=digest,
+                timeout_seconds=approval_timeout,
                 requester_agent=self.agent_type,
             )
 
+            if approved and digest != fingerprint():
+                return dict(result, status="rejected", error="stale_approval")
             result["approved"] = approved
 
             if not approved:
@@ -641,26 +662,19 @@ Generate 2-3 intervention options with concrete implementation details.""",
         else:
             result["approved"] = True
 
-        # Deploy the intervention
+        if sandbox is None:
+            return {**result, **await self._apply_intervention(intervention)}
+        if type(sandbox) is not LocalTarget or context.mode != OperatingMode.LAB:
+            return dict(result, status="rejected")
         try:
-            await self._apply_intervention(intervention)
-            result["deployed"] = True
-            result["status"] = "deployed"
-            logger.info(f"Intervention {intervention.id} deployed successfully")
-
-            # Record deployment in graph
-            if self.graph:
-                self.graph.record_intervention_deployment(
-                    intervention_id=intervention.id,
-                    status="deployed",
-                )
-
-        except Exception as e:
-            result["status"] = "failed"
-            result["error"] = str(e)
-            logger.error(f"Intervention deployment failed: {e}")
-
-        return result
+            receipt = sandbox.apply(intervention)
+        except ValueError:
+            return dict(result, status="failed", error="revision_conflict")
+        except Exception:
+            return dict(result, status="unknown")
+        if not receipt or receipt["revision"] != sandbox.revision:
+            return dict(result, status="unknown")
+        return dict(result, status="verification_pending", receipt=receipt, applied=True)
 
     def _build_rollback_plan(self, intervention: Intervention) -> str:
         """Build a rollback plan description for an intervention."""
@@ -687,170 +701,39 @@ Generate 2-3 intervention options with concrete implementation details.""",
         return f"{base_plan}. Intervention ID: {intervention.id}"
 
     async def _apply_intervention(self, intervention: Intervention) -> dict[str, Any]:
-        """
-        Apply an intervention to the target system.
-
-        This method handles each InterventionType with appropriate logging
-        and returns a result dict describing what was applied.
-
-        Args:
-            intervention: The intervention to apply
-
-        Returns:
-            Dict with applied status, intervention type, payload, and message
-
-        Raises:
-            NotImplementedError: For unrecognized intervention types
-        """
-        # Audit trail logging - log the start of intervention application
-        logger.info(
-            "intervention_application_started",
-            intervention_id=intervention.id,
-            intervention_name=intervention.name,
-            intervention_type=intervention.intervention_type.value,
-            failure_id=intervention.failure_id,
-        )
-
-        intervention_type = intervention.intervention_type
-        payload = intervention.payload
-
-        if intervention_type == InterventionType.PROMPT_PATCH:
-            message = f"Prompt patch would be applied: position={payload.get('position', 'unknown')}, addition_length={len(str(payload.get('prompt_addition', '')))}"
-            logger.info(
-                "applying_prompt_patch",
-                intervention_id=intervention.id,
-                position=payload.get("position"),
-                prompt_addition_preview=str(payload.get("prompt_addition", ""))[:100],
-                payload=payload,
-            )
-
-        elif intervention_type == InterventionType.GUARDRAIL:
-            message = f"Guardrail would be added: type={payload.get('validation_type', payload.get('filter_type', 'unknown'))}"
-            logger.info(
-                "applying_guardrail",
-                intervention_id=intervention.id,
-                validation_type=payload.get("validation_type"),
-                filter_type=payload.get("filter_type"),
-                reject_on_fail=payload.get("reject_on_fail"),
-                payload=payload,
-            )
-
-        elif intervention_type == InterventionType.PARAMETER_TUNE:
-            param_name = payload.get("parameter", "unknown")
-            from_val = payload.get("from_value")
-            to_val = payload.get("to_value")
-            message = f"Parameter '{param_name}' would be changed from {from_val} to {to_val}"
-            logger.info(
-                "applying_parameter_tune",
-                intervention_id=intervention.id,
-                parameter=param_name,
-                from_value=from_val,
-                to_value=to_val,
-                payload=payload,
-            )
-
-        elif intervention_type == InterventionType.TOOL_RESTRICTION:
-            mode = payload.get("mode", "unknown")
-            allowed_tools = payload.get("allowed_tools", [])
-            blocked_tools = payload.get("blocked_tools", [])
-            message = f"Tool restriction would be applied: mode={mode}, allowed={len(allowed_tools)}, blocked={len(blocked_tools)}"
-            logger.info(
-                "applying_tool_restriction",
-                intervention_id=intervention.id,
-                restriction_mode=mode,
-                allowed_tools=allowed_tools,
-                blocked_tools=blocked_tools,
-                payload=payload,
-            )
-
-        elif intervention_type == InterventionType.CONTEXT_LIMIT:
-            max_tokens = payload.get("max_tokens")
-            strategy = payload.get("strategy", "unknown")
-            message = (
-                f"Context limit would be changed: max_tokens={max_tokens}, strategy={strategy}"
-            )
-            logger.info(
-                "applying_context_limit",
-                intervention_id=intervention.id,
-                max_tokens=max_tokens,
-                strategy=strategy,
-                preserve_system=payload.get("preserve_system"),
-                payload=payload,
-            )
-
-        elif intervention_type == InterventionType.RETRY_POLICY:
-            max_retries = payload.get("max_retries")
-            initial_delay = payload.get("initial_delay_ms")
-            max_delay = payload.get("max_delay_ms")
-            message = f"Retry policy would be changed: max_retries={max_retries}, initial_delay={initial_delay}ms, max_delay={max_delay}ms"
-            logger.info(
-                "applying_retry_policy",
-                intervention_id=intervention.id,
-                max_retries=max_retries,
-                initial_delay_ms=initial_delay,
-                max_delay_ms=max_delay,
-                multiplier=payload.get("multiplier"),
-                payload=payload,
-            )
-
-        elif intervention_type == InterventionType.CIRCUIT_BREAKER:
-            trigger = payload.get("trigger")
-            action = payload.get("action", "unknown")
-            message = f"Circuit breaker would be configured: action={action}, notify={payload.get('notify', False)}"
-            logger.info(
-                "applying_circuit_breaker",
-                intervention_id=intervention.id,
-                trigger=trigger,
-                action=action,
-                notify=payload.get("notify"),
-                similarity_threshold=payload.get("similarity_threshold"),
-                max_iterations=payload.get("max_iterations"),
-                payload=payload,
-            )
-
-        elif intervention_type == InterventionType.HUMAN_REVIEW:
-            escalation_level = payload.get("escalation_level", "standard")
-            block_until_resolved = payload.get("block_until_resolved", False)
-            message = f"Escalation to human review: level={escalation_level}, blocking={block_until_resolved}"
-            logger.info(
-                "applying_human_review_escalation",
-                intervention_id=intervention.id,
-                escalation_level=escalation_level,
-                include_context=payload.get("include_context"),
-                block_until_resolved=block_until_resolved,
-                trigger_conditions=payload.get("trigger_conditions"),
-                timeout_minutes=payload.get("timeout_minutes"),
-                payload=payload,
-            )
-
-        else:
-            # Unrecognized intervention type
-            logger.error(
-                "unrecognized_intervention_type",
-                intervention_id=intervention.id,
-                intervention_type=str(intervention_type),
-            )
-            raise NotImplementedError(
-                f"Unrecognized intervention type: {intervention_type}. "
-                f"Supported types are: {[t.value for t in InterventionType]}"
-            )
-
-        # Build result dict
-        result = {
-            "applied": True,
-            "intervention_type": intervention_type.value,
-            "payload": payload,
-            "message": message,
+        logger.info("Dry run for intervention %s", intervention.id)
+        return {
+            "status": "simulated",
+            "applied": False,
+            "deployed": False,
+            "intervention_type": intervention.intervention_type.value,
         }
 
-        # Audit trail logging - log successful application
-        logger.info(
-            "intervention_application_completed",
-            intervention_id=intervention.id,
-            intervention_name=intervention.name,
-            intervention_type=intervention_type.value,
-            message=message,
-            success=True,
-        )
 
-        return result
+class LocalTarget:
+    """In-memory only. A receipt proves a revision change, never efficacy."""
+
+    def __init__(self) -> None:
+        self.id = generate_id()
+        self.revision = "initial"
+        self.history: dict[str, tuple[str, dict[str, str]]] = {}
+
+    def apply(self, plan: Intervention) -> dict[str, str]:
+        import json
+
+        body = json.dumps(plan.payload, sort_keys=True)
+        if plan.id in self.history:
+            prior, receipt = self.history[plan.id]
+            if prior != body or self.revision != receipt["revision"]:
+                raise ValueError("conflict")
+            return receipt.copy()
+        receipt = {"previous": self.revision, "revision": generate_id(), "id": plan.id}
+        self.history[plan.id] = (body, receipt)
+        self.revision = receipt["revision"]
+        return receipt.copy()
+
+    def rollback(self, receipt: dict[str, str]) -> dict[str, str]:
+        if self.revision != receipt["revision"] or self.history[receipt["id"]][1] != receipt:
+            raise ValueError("conflict")
+        self.revision = receipt["previous"]
+        return {"status": "rolled_back", "revision": self.revision}

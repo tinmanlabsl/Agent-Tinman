@@ -59,7 +59,7 @@ class GraphRepository:
         if not db_node:
             return False
 
-        existing = db_node.data or {}
+        existing = dict(db_node.data or {})
         existing.update(updates)
         db_node.data = existing
         self.session.flush()
@@ -73,7 +73,7 @@ class GraphRepository:
             dst_id=edge.dst_id,
             relation=edge.relation.value,
             created_at=edge.created_at,
-            metadata=edge.metadata,
+            edge_metadata=edge.metadata,
         )
         self.session.add(db_edge)
         self.session.flush()
@@ -115,9 +115,7 @@ class GraphRepository:
 
         return [self._db_to_node(n) for n in query.all()]
 
-    def get_outgoing_edges(
-        self, node_id: str, relation: EdgeRelation | None = None
-    ) -> list[Edge]:
+    def get_outgoing_edges(self, node_id: str, relation: EdgeRelation | None = None) -> list[Edge]:
         """Get edges originating from a node."""
         query = self.session.query(EdgeModel).filter(EdgeModel.src_id == node_id)
 
@@ -126,9 +124,7 @@ class GraphRepository:
 
         return [self._db_to_edge(e) for e in query.all()]
 
-    def get_incoming_edges(
-        self, node_id: str, relation: EdgeRelation | None = None
-    ) -> list[Edge]:
+    def get_incoming_edges(self, node_id: str, relation: EdgeRelation | None = None) -> list[Edge]:
         """Get edges pointing to a node."""
         query = self.session.query(EdgeModel).filter(EdgeModel.dst_id == node_id)
 
@@ -261,7 +257,7 @@ class GraphRepository:
             self.session.query(NodeModel)
             .filter(
                 NodeModel.node_type == NodeType.FAILURE_MODE.value,
-                NodeModel.data["primary_class"].astext == failure_class,
+                NodeModel.data["primary_class"].as_string() == failure_class,
             )
             .order_by(NodeModel.created_at.asc())
             .limit(limit)
@@ -286,7 +282,7 @@ class GraphRepository:
         # Apply JSONB filters
         for key, value in data_filter.items():
             if isinstance(value, str):
-                query = query.filter(NodeModel.data[key].astext == value)
+                query = query.filter(NodeModel.data[key].as_string() == value)
             else:
                 query = query.filter(NodeModel.data[key] == value)
 
@@ -313,7 +309,7 @@ class GraphRepository:
             dst_id=str(db_edge.dst_id),
             relation=EdgeRelation(db_edge.relation),
             created_at=db_edge.created_at,
-            metadata=db_edge.metadata or {},
+            metadata=db_edge.edge_metadata or {},
         )
 
     def commit(self) -> None:

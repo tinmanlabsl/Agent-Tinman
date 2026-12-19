@@ -6,7 +6,7 @@ from enum import Enum
 from typing import Any
 
 from ..config.modes import OperatingMode
-from ..memory.graph import MemoryGraph
+from ..memory.graph import GraphHandle
 from ..memory.models import NodeType
 from ..utils import generate_id, get_logger, utc_now
 
@@ -88,7 +88,7 @@ class OpsReporter:
 
     def __init__(
         self,
-        graph: MemoryGraph | None = None,
+        graph: GraphHandle | None = None,
         mode: OperatingMode = OperatingMode.LAB,
         start_time: datetime | None = None,
     ):

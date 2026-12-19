@@ -1,0 +1,35 @@
+{
+  "v": 2,
+  "id": "evt-transfer",
+  "ts": "2026-12-19T10:00:00Z",
+  "kind": "evaluation.case.completed",
+  "producer": "desk.local",
+  "producer_version": "1.0.0",
+  "run_id": "desk-run",
+  "case_id": "handoff.parent",
+  "case_version": "1",
+  "attempt_id": "desk-attempt",
+  "trace_id": "desk-trace",
+  "execution_mode": "replay",
+  "evidence_origin": "synthetic",
+  "assessment_method": "rule",
+  "status": "failed",
+  "severity": "S2",
+  "evidence_refs": [
+    "desk-ref"
+  ],
+  "data": {
+    "expected": "parent_present",
+    "observed": "parent_absent",
+    "reason_code": "missing_parent",
+    "spans": [
+      {
+        "id": "support"
+      },
+      {
+        "id": "calendar",
+        "parent_id": null
+      }
+    ]
+  }
+}

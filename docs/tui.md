@@ -1,5 +1,7 @@
 ﻿# TUI
 
+See [offline investigation](OFFLINE.md) for the synthetic booking example, evidence retention and current approval limits.
+
 The Tinman TUI is a fast, focused interface for running research cycles and demos.
 
 ## Launch

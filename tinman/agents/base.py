@@ -45,6 +45,8 @@ class AgentResult:
     error: str | None = None
     duration_ms: int = 0
     created_at: datetime = field(default_factory=utc_now)
+    # Private, typed stage output. Only data is a display projection.
+    records: list[Any] = field(default_factory=list, repr=False)
 
 
 class BaseAgent(ABC):

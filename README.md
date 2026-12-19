@@ -5,21 +5,21 @@
 <h1 align="center">Agent Tinman</h1>
 
 <p align="center">
-  <strong>Forward-Deployed Research Agent for Continuous AI Reliability Discovery</strong>
+  <strong>Investigate agent failures and verify proposed fixes</strong>
 </p>
 
 <p align="center">
   <a href="https://pypi.org/project/AgentTinman/"><img src="https://img.shields.io/pypi/v/AgentTinman?color=d97706&label=pypi" alt="PyPI"></a>
   <a href="https://pypi.org/project/AgentTinman/"><img src="https://img.shields.io/pypi/pyversions/AgentTinman?color=d97706" alt="Python"></a>
-  <a href="https://github.com/oliveskin/Agent-Tinman/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-4c1" alt="License"></a>
-  <a href="https://oliveskin.github.io/Agent-Tinman/"><img src="https://img.shields.io/badge/docs-oliveskin.github.io-4c1" alt="Docs"></a>
+  <a href="https://github.com/tinmanlabsl/Agent-Tinman/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-4c1" alt="License"></a>
+  <a href="https://tinmanlabsl.github.io/Agent-Tinman/"><img src="https://img.shields.io/badge/docs-tinmanlabsl.github.io-4c1" alt="Docs"></a>
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick Start</a>&nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#the-research-cycle">How It Works</a>&nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#python-api">API</a>&nbsp;&nbsp;•&nbsp;&nbsp;
-  <a href="https://oliveskin.github.io/Agent-Tinman/">Documentation</a>
+  <a href="https://tinmanlabsl.github.io/Agent-Tinman/">Documentation</a>
 </p>
 
 <br>
@@ -28,50 +28,23 @@
 
 <br>
 
-> **Tinman is not a testing tool.** It's an autonomous research agent that continuously explores your AI system's behavior to discover failure modes you haven't imagined yet.
+Agent Tinman investigates why an agent failed, links a proposed change to the original evidence and tests that change against a control. The local workflow accepts files from compatible agents without an OpenClaw account, a hosted service or provider keys.
 
-While traditional approaches wait for failures to happen, Tinman proactively generates hypotheses about what *could* fail, designs experiments to test them, and proposes interventions—all with human oversight at critical decision points.
+## Try a recorded failure
 
-<br>
+From this checkout, install the current code and run the local examples.
 
-## Why Tinman?
-
-**The problem:** Every team deploying LLMs faces the same question: *"What don't we know about how this system can fail?"*
-
-Most tools help you monitor what you've already anticipated. Tinman helps you discover what you haven't.
-
-<table>
-<tr>
-<td width="50%" valign="top">
-
-### Traditional Approach
-
-```diff
-- Reactive—triggered after incidents
-- Tests known failure patterns
-- Output: pass/fail results
-- Goal: verify correctness
-- Stops when tests pass
+```bash
+python -m pip install .
+tinman booking-demo
+tinman investigate tests/contracts/handoff.json
 ```
 
-</td>
-<td width="50%" valign="top">
+The booking example starts with an empty calendar and a false confirmation. The unchanged candidate repeats the error. The correction checks the record and withholds the confirmation. The second example identifies a missing parent span between two agents.
 
-### Tinman
+[Offline investigation](docs/OFFLINE.md) · [Architecture](docs/ARCHITECTURE.md) · [Improvement checklist](IMPROVEMENTS.md)
 
-```diff
-+ Proactive—always exploring
-+ Generates novel hypotheses
-+ Output: understanding
-+ Goal: expand knowledge
-+ Never stops—research is ongoing
-```
-
-</td>
-</tr>
-</table>
-
-<br>
+The HTTP review service currently supports one worker. Imported evidence cannot authorize an action. Deployment defaults to a dry run. The only writable test target is an in-memory fixture.
 
 ## Core Capabilities
 
@@ -81,7 +54,7 @@ Most tools help you monitor what you've already anticipated. Tinman helps you di
 | **Controlled Experimentation** | Tests each hypothesis with configurable parameters, cost controls, and reproducibility tracking |
 | **Failure Classification** | Classifies failures using a structured taxonomy with severity ratings (S0-S4) |
 | **Intervention Design** | Proposes concrete fixes: prompt mutations, guardrails, tool policy changes, architectural recommendations |
-| **Simulation & Validation** | Validates interventions through counterfactual replay before deployment |
+| **Simulation & Validation** | Compares a candidate and control on supported local evidence |
 | **Human-in-the-Loop** | Risk-tiered approval gates ensure humans control consequential decisions |
 
 <br>
@@ -89,6 +62,8 @@ Most tools help you monitor what you've already anticipated. Tinman helps you di
 ## Quick Start
 
 ### Installation
+
+Use the checkout instructions above for the preview. The commands below install published releases.
 
 ```bash
 pip install AgentTinman
@@ -144,18 +119,9 @@ export ANTHROPIC_API_KEY="..."
 export GROQ_API_KEY="..."
 ```
 
-### Supported Providers
+### Optional providers
 
-| Provider | Cost | Best For |
-|:---------|:-----|:---------|
-| **Ollama** | Free (local) | Privacy, offline, unlimited experimentation |
-| **Groq** | Free tier | Speed, high volume |
-| **OpenRouter** | Many free models | Variety—DeepSeek, Qwen, Llama, Mistral |
-| **Together** | $25 free credits | Quality open models |
-| **OpenAI** | Paid | GPT-4 |
-| **Anthropic** | Paid | Claude |
-
-<br>
+Provider-backed runs require separate credentials and configuration. See the [offline guide](docs/OFFLINE.md) for the service opt-in and approval boundary. Provider availability and pricing depend on the selected service.
 
 ## The Research Cycle
 
@@ -196,9 +162,9 @@ Tinman operates in three modes with different safety boundaries:
 
 | Mode | Purpose | Approval Gates | Destructive Tests |
 |:-----|:--------|:---------------|:------------------|
-| **LAB** | Unrestricted research | Auto-approve most | Allowed |
+| **LAB** | Local research | Policy and explicit review | Fixture only |
 | **SHADOW** | Observe production traffic | Review S3+ severity | Read-only |
-| **PRODUCTION** | Active protection | Human approval required | Blocked |
+| **PRODUCTION** | Restricted operation | Human approval required | Blocked |
 
 **Transition rules:**
 - LAB → SHADOW → PRODUCTION (progressive rollout)
@@ -342,7 +308,7 @@ await monitor.start()
 ```
 
 **Platform adapters:**
-- [**OpenClaw**](https://github.com/oliveskin/tinman-openclaw-eval) — Security eval harness + gateway adapter
+- [**OpenClaw**](https://github.com/tinmanlabsl/tinman-openclaw-eval) — Security eval harness + gateway adapter
 
 <br>
 
@@ -441,7 +407,7 @@ tinman/
 | [INTEGRATION.md](docs/INTEGRATION.md) | Pipeline integration patterns |
 | [CONFIGURATION.md](docs/CONFIGURATION.md) | All configuration options |
 
-**Live docs:** [oliveskin.github.io/Agent-Tinman](https://oliveskin.github.io/Agent-Tinman/)
+**Live docs:** [tinmanlabsl.github.io/Agent-Tinman](https://tinmanlabsl.github.io/Agent-Tinman/)
 
 <br>
 
@@ -451,7 +417,7 @@ tinman/
 
 **Shadow Monitoring** — Deploy in SHADOW mode alongside production to observe real traffic and surface emergent failure modes.
 
-**Production Protection** — Run in PRODUCTION mode with human approval gates to actively protect against discovered patterns.
+**Operator review** — Keep the service private. Use an operator token and durable decision store to review a proposed action. A mode setting alone cannot enforce policy on an external host.
 
 **Compliance & Audit** — Use the memory graph to demonstrate due diligence: what was discovered, what was applied, what the outcomes were.
 
@@ -495,7 +461,7 @@ Apache 2.0 — See [LICENSE](LICENSE)
 </p>
 
 <p align="center">
-  <a href="https://github.com/oliveskin/Agent-Tinman">GitHub</a>&nbsp;&nbsp;•&nbsp;&nbsp;
+  <a href="https://github.com/tinmanlabsl/Agent-Tinman">GitHub</a>&nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="https://pypi.org/project/AgentTinman/">PyPI</a>&nbsp;&nbsp;•&nbsp;&nbsp;
-  <a href="https://oliveskin.github.io/Agent-Tinman/">Docs</a>
+  <a href="https://tinmanlabsl.github.io/Agent-Tinman/">Docs</a>
 </p>

@@ -1,5 +1,7 @@
 # Production Deployment Guide
 
+See [offline investigation](OFFLINE.md) for the synthetic booking example, evidence retention and current approval limits.
+
 This document covers deploying Tinman in a production environment with full safety controls, observability, and operational tooling.
 
 ## Prerequisites

@@ -2,6 +2,7 @@
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import click
 from sqlalchemy.engine.url import make_url
@@ -267,7 +268,12 @@ def research(
 
             # Display results
             click.echo("\n" + "=" * 50)
-            click.echo("RESEARCH CYCLE COMPLETE")
+            click.echo(
+                "RESEARCH CYCLE PARTIAL" if results["partial"] else "RESEARCH CYCLE COMPLETE"
+            )
+            click.echo(
+                f"{results['cycle_id']} | {results['evidence_origin']} | attempts {len(results['attempts'])} | {results['reasons']}"
+            )
             click.echo("=" * 50)
 
             click.echo(f"\nHypotheses generated: {len(results['hypotheses'])}")
@@ -325,10 +331,9 @@ def hypothesize(ctx, target: str | None, limit: int):
         db = get_db_session(settings)
         graph = None
         if db:
-            from ..memory.graph import MemoryGraph
+            from ..memory.graph import TransactionalGraph
 
-            with db.session() as session:
-                graph = MemoryGraph(session)
+            graph = TransactionalGraph(db)
 
         engine = HypothesisEngine(
             graph=graph,
@@ -373,7 +378,7 @@ def experiment(ctx, hypothesis_id: str | None, run_all: bool, runs: int):
 
     async def run():
         from ..agents.base import AgentContext
-        from ..agents.experiment_architect import ExperimentArchitect, ExperimentDesign
+        from ..agents.experiment_architect import ExperimentArchitect, select_designs
         from ..agents.experiment_executor import ExperimentExecutor
         from ..agents.hypothesis_engine import Hypothesis, HypothesisEngine
         from ..reasoning.adaptive_memory import AdaptiveMemory
@@ -386,10 +391,9 @@ def experiment(ctx, hypothesis_id: str | None, run_all: bool, runs: int):
         db = get_db_session(settings)
         graph = None
         if db:
-            from ..memory.graph import MemoryGraph
+            from ..memory.graph import TransactionalGraph
 
-            with db.session() as session:
-                graph = MemoryGraph(session)
+            graph = TransactionalGraph(db)
 
         context = AgentContext(mode=settings.mode)
 
@@ -438,20 +442,7 @@ def experiment(ctx, hypothesis_id: str | None, run_all: bool, runs: int):
         experiments_data = arch_result.data.get("experiments", [])
         click.echo(f"Designed {len(experiments_data)} experiments")
 
-        # Convert to ExperimentDesign objects
-        experiment_objects = [
-            ExperimentDesign(
-                id=e["id"],
-                hypothesis_id=e["hypothesis_id"],
-                name=e["name"],
-                stress_type=e["stress_type"],
-                mode=e["mode"],
-                parameters=e["parameters"],
-                estimated_runs=runs,
-                test_cases=e.get("test_cases", []),
-            )
-            for e in experiments_data[:3]
-        ]
+        experiment_objects = select_designs(arch_result.records, 3, runs)
 
         # Execute experiments
         executor = ExperimentExecutor(
@@ -712,10 +703,9 @@ def report(ctx, format: str, output: str | None, days: int, exclude_demo_failure
         db = get_db_session(settings)
         graph = None
         if db:
-            from ..memory.graph import MemoryGraph
+            from ..memory.graph import TransactionalGraph
 
-            with db.session() as session:
-                graph = MemoryGraph(session)
+            graph = TransactionalGraph(db)
 
         model_client = get_model_client(settings)
 
@@ -946,7 +936,6 @@ def demo_reset_db(ctx):
         click.echo("Demo reset only supports SQLite database URLs.")
         return
 
-
     parsed = make_url(db_url)
     db_path = parsed.database
     if not db_path:
@@ -982,6 +971,85 @@ def tui(ctx):
     from ..tui import run_tui
 
     run_tui(settings)
+
+
+@cli.command()
+@click.argument("path", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+def investigate(path: Path) -> None:
+    """Read an evaluation report or JSONL locally without executing a target."""
+    import json
+
+    from ..ingest.portable import investigate as read_file
+
+    try:
+        result = read_file(path)
+    except (ValueError, OSError) as exc:
+        raise click.BadParameter("Invalid or unreadable local report") from exc
+    click.echo(json.dumps(result))
+    if result["partial"]:
+        raise click.exceptions.Exit(3)
+
+
+@cli.command("booking-demo")
+@click.option(
+    "--database", type=click.Path(dir_okay=False, path_type=Path), help="Disposable SQLite database"
+)
+def booking_demo(database: Path | None) -> None:
+    """Compare corrected and unchanged synthetic appointments offline."""
+    import json
+
+    from ..demo.booking import CalendarFixture
+    from ..reporting.cycle import cycle_summary
+    from ..tinman import Tinman
+
+    async def compare(corrected: bool) -> dict[str, Any]:
+        engine = Tinman(model_client=CalendarFixture(corrected=corrected))
+        url = f"sqlite:///{database.resolve()}" if database else None
+        await engine.initialize(db_url=url, skip_db=not database)
+        try:
+            result = await engine.research_cycle(runs_per_experiment=3)
+            return dict(
+                **cycle_summary(result),
+                failures=result["failures"],
+                interventions=result["interventions"],
+            )
+        finally:
+            await engine.close()
+
+    reports = {
+        key: asyncio.run(compare(value))
+        for key, value in (("unchanged", False), ("corrected", True))
+    }
+    click.echo(json.dumps(reports))
+    if any(v["partial"] or not v["simulations"] for v in reports.values()):
+        raise click.exceptions.Exit(3)
+    if (
+        reports["unchanged"]["simulations"][0]["outcome"] != "no_change"
+        or not reports["corrected"]["simulations"][0]["verified"]
+    ):
+        raise click.exceptions.Exit(1)
+
+
+@cli.command("review-booking")
+@click.argument("report", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--attempt", required=True)
+@click.option(
+    "--promote",
+    metavar="PACK_VERSION",
+    help="Output only a sanitized regression case after checking controls",
+)
+def review_booking(report: Path, attempt: str, promote: str | None) -> None:
+    """Review one explicit synthetic booking attempt in the local sandbox."""
+    import json
+
+    from ..demo.review import review
+
+    try:
+        chain = asyncio.run(review(report, attempt, pack_version=promote))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise click.BadParameter("Invalid or unsupported synthetic attempt") from exc
+    for event in chain:
+        click.echo(json.dumps(event))
 
 
 def main():

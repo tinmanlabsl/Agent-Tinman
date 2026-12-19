@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from ..memory.graph import MemoryGraph
+from ..memory.graph import GraphHandle
 from ..memory.models import NodeType
 from ..utils import generate_id, get_logger, utc_now
 
@@ -92,7 +92,7 @@ class LabReporter:
     - Intervention recommendations
     """
 
-    def __init__(self, graph: MemoryGraph | None = None):
+    def __init__(self, graph: GraphHandle | None = None):
         self.graph = graph
 
     def generate(

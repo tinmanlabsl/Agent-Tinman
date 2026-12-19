@@ -1,0 +1,23 @@
+name: Offline research
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.10', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install '.[dev,service]' httpx
+      - run: python -m pytest -q
+      - run: tinman booking-demo --database "$RUNNER_TEMP/fixture.db"
+      - run: tinman investigate tests/contracts/handoff.json
+      - run: ruff check tinman tests --select E9,F63,F7,F82
+      - name: Record strict typing backlog
+        continue-on-error: true
+        run: mypy tinman

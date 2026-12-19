@@ -1,14 +1,15 @@
 site_name: Agent Tinman
 site_description: Forward-Deployed Research Agent for Continuous AI Reliability Discovery
-site_url: https://oliveskin.github.io/Agent-Tinman/
-repo_url: https://github.com/oliveskin/Agent-Tinman
-repo_name: oliveskin/Agent-Tinman
+site_url: https://tinmanlabsl.github.io/Agent-Tinman/
+repo_url: https://github.com/tinmanlabsl/Agent-Tinman
+repo_name: tinmanlabsl/Agent-Tinman
 edit_uri: edit/main/docs/
 
 nav:
   - Home: index.md
   - Getting Started:
       - Quickstart: QUICKSTART.md
+      - Offline investigation: OFFLINE.md
       - Installation: getting-started.md
       - Configuration: CONFIGURATION.md
   - Core Concepts:
@@ -83,6 +84,7 @@ theme:
     - search.suggest
     - search.highlight
     - search.share
+    - content.action.edit
     - content.code.copy
     - content.code.annotate
     - content.tabs.link
@@ -91,7 +93,7 @@ theme:
 extra:
   social:
     - icon: fontawesome/brands/github
-      link: https://github.com/oliveskin/Agent-Tinman
+      link: https://github.com/tinmanlabsl/Agent-Tinman
     - icon: fontawesome/brands/python
       link: https://pypi.org/project/AgentTinman/
 
@@ -150,3 +152,7 @@ markdown_extensions:
   - pymdownx.tasklist:
       custom_checkbox: true
   - pymdownx.tilde
+
+validation:
+  links:
+    anchors: warn

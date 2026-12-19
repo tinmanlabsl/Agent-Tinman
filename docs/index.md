@@ -13,11 +13,11 @@ hide:
 <div class="badges">
   <a href="https://pypi.org/project/AgentTinman/"><img src="https://img.shields.io/pypi/v/AgentTinman?color=d97706&label=pypi" alt="PyPI"></a>
   <a href="https://pypi.org/project/AgentTinman/"><img src="https://img.shields.io/pypi/pyversions/AgentTinman?color=d97706" alt="Python"></a>
-  <a href="https://github.com/oliveskin/Agent-Tinman/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-7c3aed" alt="License"></a>
+  <a href="https://github.com/tinmanlabsl/Agent-Tinman/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-7c3aed" alt="License"></a>
 </div>
 
 [Get Started](QUICKSTART.md){ .md-button .md-button--primary }
-[View on GitHub](https://github.com/oliveskin/Agent-Tinman){ .md-button }
+[View on GitHub](https://github.com/tinmanlabsl/Agent-Tinman){ .md-button }
 
 </div>
 
@@ -219,7 +219,7 @@ await monitor.start()
 
 **Platform adapters:**
 
-- [**OpenClaw**](https://github.com/oliveskin/tinman-openclaw-eval) — Security eval harness + gateway adapter
+- [**OpenClaw**](https://github.com/tinmanlabsl/tinman-openclaw-eval) — Security eval harness + gateway adapter
 
 ---
 
@@ -241,7 +241,7 @@ Tinman embodies a **research methodology**, not just a tool:
 
 Not monetized, not proprietary—just a crystallized methodology for systematic AI reliability research.
 
-[GitHub](https://github.com/oliveskin/Agent-Tinman){ .md-button }
+[GitHub](https://github.com/tinmanlabsl/Agent-Tinman){ .md-button }
 [PyPI](https://pypi.org/project/AgentTinman/){ .md-button }
 
 </div>

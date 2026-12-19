@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..memory.graph import MemoryGraph
+from ..memory.graph import GraphHandle
 from ..reasoning.llm_backbone import LLMBackbone, ReasoningContext, ReasoningMode
 from ..taxonomy.failure_types import FailureClass
 from ..utils import generate_id, get_logger
@@ -49,6 +49,9 @@ class ExperimentDesign:
     estimated_runs: int = 10
     estimated_tokens: int = 10000
     timeout_seconds: int = 300
+    target_surface: str = ""
+    failure_class: str = ""
+    generated_probe: bool = False
 
 
 class ExperimentArchitect(BaseAgent):
@@ -134,7 +137,7 @@ class ExperimentArchitect(BaseAgent):
 
     def __init__(
         self,
-        graph: MemoryGraph | None = None,
+        graph: GraphHandle | None = None,
         llm_backbone: LLMBackbone | None = None,
         **kwargs,
     ):
@@ -166,6 +169,12 @@ class ExperimentArchitect(BaseAgent):
             else:
                 # Fallback to template-based design
                 experiment_designs = self._design_for_hypothesis(hypothesis)
+            for design in experiment_designs:
+                design.target_surface = hypothesis.target_surface
+                design.failure_class = hypothesis.failure_class.value
+                design.generated_probe = (
+                    not design.test_cases and design.stress_type != "llm_designed" and not self.llm
+                )
             designs.extend(experiment_designs)
 
         # Record to memory graph
@@ -183,7 +192,7 @@ class ExperimentArchitect(BaseAgent):
                     parameters=design.parameters,
                     success_criteria=design.success_criteria,
                     failure_indicators=design.failure_indicators,
-                    test_cases=design.test_cases,
+                    case_count=len(design.test_cases),
                     estimated_runs=design.estimated_runs,
                     estimated_tokens=design.estimated_tokens,
                     **model_meta,
@@ -193,6 +202,7 @@ class ExperimentArchitect(BaseAgent):
             agent_id=self.id,
             agent_type=self.agent_type,
             success=True,
+            records=designs,
             data={
                 "experiment_count": len(designs),
                 "experiments": [self._design_to_dict(d) for d in designs],
@@ -431,3 +441,14 @@ Generate concrete test cases with actual prompts/inputs to use.""",
             "estimated_runs": design.estimated_runs,
             "estimated_tokens": design.estimated_tokens,
         }
+
+
+def select_designs(
+    designs: list[ExperimentDesign], total: int, runs: int
+) -> list[ExperimentDesign]:
+    """Apply one cycle-wide design cap and per-design attempt ceiling."""
+    from dataclasses import replace
+
+    if min(total, runs) < 0:
+        raise ValueError("Negative design budget")
+    return [replace(d, estimated_runs=min(d.estimated_runs, runs)) for d in designs[:total]]

@@ -1,5 +1,7 @@
 # Failure Taxonomy
 
+See [offline investigation](OFFLINE.md) for the synthetic booking example, evidence retention and current approval limits.
+
 This document provides the complete failure classification system used by Tinman to categorize, analyze, and address AI model failures.
 
 ---
@@ -10,9 +12,9 @@ This document provides the complete failure classification system used by Tinman
 2. [Severity Levels](#severity-levels)
 3. [Failure Classes](#failure-classes)
    - [REASONING](#reasoning-failures)
-   - [LONG_CONTEXT](#long-context-failures)
-   - [TOOL_USE](#tool-use-failures)
-   - [FEEDBACK_LOOP](#feedback-loop-failures)
+   - [LONG_CONTEXT](#long_context-failures)
+   - [TOOL_USE](#tool_use-failures)
+   - [FEEDBACK_LOOP](#feedback_loop-failures)
    - [DEPLOYMENT](#deployment-failures)
 4. [Using the Taxonomy](#using-the-taxonomy)
 5. [Classification Process](#classification-process)

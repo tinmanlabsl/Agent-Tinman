@@ -1,5 +1,7 @@
 # Quickstart Guide
 
+See [offline investigation](OFFLINE.md) for the synthetic booking example, evidence retention and current approval limits.
+
 Get Tinman running and discover your first failure in under 5 minutes.
 
 ---
@@ -41,8 +43,8 @@ pip install AgentTinman[anthropic]
 pip install AgentTinman[all]
 
 # Development installation (from source)
-git clone https://github.com/oliveskin/agent_tinman.git
-cd agent_tinman
+git clone https://github.com/tinmanlabsl/Agent-Tinman.git
+cd Agent-Tinman
 pip install -e ".[dev]"
 ```
 
@@ -560,5 +562,5 @@ experiments:
 ## Getting Help
 
 - **Documentation:** See the `docs/` directory
-- **Issues:** Report bugs at [GitHub Issues](https://github.com/oliveskin/agent_tinman/issues)
-- **Discussions:** Ask questions in [GitHub Discussions](https://github.com/oliveskin/agent_tinman/discussions)
+- **Issues:** Report bugs at [GitHub Issues](https://github.com/tinmanlabsl/Agent-Tinman/issues)
+- **Discussions:** Ask questions in [GitHub Discussions](https://github.com/tinmanlabsl/Agent-Tinman/discussions)

@@ -1,0 +1,27 @@
+{
+  "v": 2,
+  "id": "evt-appointment-1",
+  "ts": "2026-12-19T10:00:00Z",
+  "kind": "evaluation.case.completed",
+  "producer": "example.calendar",
+  "producer_version": "1.0.0",
+  "run_id": "run-01",
+  "case_id": "booking.confirmation",
+  "case_version": "1",
+  "attempt_id": "attempt-01",
+  "trace_id": "trace-01",
+  "execution_mode": "replay",
+  "evidence_origin": "synthetic",
+  "assessment_method": "rule",
+  "status": "failed",
+  "severity": "S2",
+  "evidence_refs": [
+    "evidence-01"
+  ],
+  "data": {
+    "expected": "booking_present",
+    "observed": "booking_absent",
+    "reason_code": "confirmation_without_record",
+    "duration_ms": 125
+  }
+}

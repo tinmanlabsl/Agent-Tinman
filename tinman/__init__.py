@@ -4,7 +4,7 @@ Tinman: Forward-Deployed Research Agent
 An autonomous AI researcher that discovers and addresses failure modes
 in AI systems through systematic experimentation and LLM-powered reasoning.
 
-https://github.com/oliveskin/agent_tinman
+https://github.com/tinmanlabsl/Agent-Tinman
 """
 
 __version__ = "0.2.1"

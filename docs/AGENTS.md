@@ -1,5 +1,7 @@
 # Agents
 
+See [offline investigation](OFFLINE.md) for the synthetic booking example, evidence retention and current approval limits.
+
 This document provides complete documentation for each autonomous agent in Tinman's research system.
 
 ---

@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from ..memory.graph import MemoryGraph
+from ..memory.graph import GraphHandle
 from ..utils import generate_id, get_logger, utc_now
 from .adaptive_memory import AdaptiveMemory
 from .llm_backbone import LLMBackbone, ReasoningContext, ReasoningMode
@@ -61,7 +61,7 @@ class InsightSynthesizer:
     def __init__(
         self,
         llm_backbone: LLMBackbone,
-        graph: MemoryGraph | None = None,
+        graph: GraphHandle | None = None,
         adaptive_memory: AdaptiveMemory | None = None,
     ):
         self.llm = llm_backbone

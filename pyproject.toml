@@ -40,7 +40,7 @@ dependencies = [
     "psycopg2-binary>=2.9.0",
     "structlog>=24.0.0",
     "pydantic>=2.0.0",
-    "alembic>=1.13.0",
+    "alembic>=1.13.3",
     "python-dotenv>=1.0.0",
 ]
 
@@ -79,10 +79,10 @@ dev = [
 tinman = "tinman.cli.main:main"
 
 [project.urls]
-Homepage = "https://github.com/oliveskin/agent_tinman"
-Documentation = "https://github.com/oliveskin/agent_tinman#readme"
-Repository = "https://github.com/oliveskin/agent_tinman"
-Issues = "https://github.com/oliveskin/agent_tinman/issues"
+Homepage = "https://github.com/tinmanlabsl/Agent-Tinman"
+Documentation = "https://tinmanlabsl.github.io/Agent-Tinman/"
+Repository = "https://github.com/tinmanlabsl/Agent-Tinman"
+Issues = "https://github.com/tinmanlabsl/Agent-Tinman/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["tinman"]

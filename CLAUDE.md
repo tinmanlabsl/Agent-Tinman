@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **Tinman (AgentTinman)** is a Forward-Deployed Research Agent for continuous AI reliability discovery. It's an autonomous research agent that proactively generates hypotheses about AI system failures, designs experiments to test them, discovers failure modes, and proposes interventions—all with human oversight at critical decision points.
 
 - **Package:** `AgentTinman` on PyPI
-- **Repository:** https://github.com/oliveskin/Agent-Tinman
+- **Repository:** https://github.com/tinmanlabsl/Agent-Tinman
 - **License:** Apache 2.0
 - **Python:** 3.10+ (tested on 3.10, 3.11, 3.12)
 
