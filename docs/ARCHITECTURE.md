@@ -14,6 +14,42 @@ This document describes Tinman's system architecture, component interactions, an
 6. [HITL Infrastructure](#hitl-infrastructure)
 7. [Event System](#event-system)
 8. [Extension Points](#extension-points)
+9. [Tinman ecosystem](#tinman-ecosystem)
+
+---
+
+## Tinman ecosystem
+
+This is the target architecture. Four existing projects keep their identities. Three planned Tinman repositories will own the parts that work across agent frameworks. The internal design of Agent Tinman remains in this repository.
+
+| Repository | Status | Responsibility |
+|---|---|---|
+| `Agent-Tinman` | Retain | Investigate failures, preserve evidence, propose interventions and verify changes. |
+| `tinman-eval` | Create | Run portable cases, score observations and export comparable results for any agent with a compatible adapter or trace. |
+| `tinman-skills` | Create | Provide reusable skills for capturing observations, monitoring sessions, applying local policy checks and emitting sanitized events. |
+| `tinman-spec` | Create | Own versioned schemas, example records, compatibility rules and conformance tests. |
+| `oilcan` | Retain | Inspect files and event streams from any compatible producer in both viewer modes. |
+| `tinman-openclaw-eval` | Retain | Supply the optional OpenClaw evaluation pack, category mappings and legacy evaluation interface. |
+| `openclaw-skill-tinman` | Retain | Translate OpenClaw sessions, workspace settings and host commands into portable observations and skills. |
+
+### How components work together
+
+A developer can export a trace from a custom agent, score it with `tinman-eval` and open the report in Oil Can. If investigation is useful, Agent Tinman can read that same report and attach a proposed intervention and replay evidence. A reviewer can then promote a verified failure to a regression case. Each step can run independently. A compatible third-party producer can supply the report directly.
+
+The shared specification defines the file and event formats. It runs no service. Consumers pin schema versions and test against the same examples. JSON files support offline exchange. JSONL and an optional server-sent event bridge support streaming. Preserve run, case, attempt and trace IDs across boundaries. Keep evidence origin separate from connection status so a demo streamed live remains labelled synthetic.
+
+### Dependency and access rules
+
+- Generic tools must work without an OpenClaw installation, gateway, account, credentials, workspace layout or category vocabulary. Local file inspection, fixture evaluation and replay require no Tinman login or hosted service.
+- A connected target may require its own credentials. Keep them within its adapter. Privileged actions still require authenticated authorization and a recorded decision. Imported data cannot initiate actions.
+- Framework-specific packages may use shared components. Shared components never import an OpenClaw package. A skill can emit observations without invoking the evaluator. An evaluator can score recorded observations without installing the skills.
+- Keep repositories independently installable, forkable and releasable. Repository names do not allocate package or CLI names. The existing OpenClaw distribution owns the `tinman-eval` command. Preserve that entry point until a separately tested migration is available.
+
+### Migration and acceptance
+
+First repair the Agent Tinman research cycle. Freeze portable examples in `tinman-spec`, then extract the general evaluator and reusable skills behind compatibility adapters. Upgrade readers before enabling new writers. Keep legacy reports and skill v1 events readable.
+
+Prove the boundary with an offline appointment case and a recorded multi-agent handoff from a different framework. Run both with no OpenClaw packages, settings or network access. Verify that the unchanged candidate fails, the corrected fixture passes and Oil Can preserves the IDs and evidence origin. Separately test the existing OpenClaw CLI and skill against their original input formats.
 
 ---
 
