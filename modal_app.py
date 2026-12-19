@@ -17,7 +17,7 @@ image = (
     .apt_install("git")
     .pip_install("pip", "setuptools", "wheel", "google-genai")
     .run_commands(
-        "git clone https://github.com/oliveskin/Agent-Tinman.git /app",
+        "git clone https://github.com/tinmanlabsl/Agent-Tinman.git /app",
         "cd /app && pip install -e '.[dev,all]'",
     )
 )

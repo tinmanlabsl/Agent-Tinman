@@ -6,25 +6,28 @@ and other infrastructure components.
 
 Usage:
     # Run directly
-    uvicorn tinman.service.app:app --host 0.0.0.0 --port 8000
+    uvicorn tinman.service.app:app --host 127.0.0.1 --port 8000
 
-    # Or via CLI
-    tinman serve --host 0.0.0.0 --port 8000
 """
 
 import os
 import time
 from contextlib import asynccontextmanager
+from typing import Annotated
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 
 from .. import __version__
 from ..config.modes import Mode, OperatingMode
 from ..config.settings import load_config
+from ..reporting.cycle import cycle_summary
 from ..tinman import Tinman, create_tinman
 from ..utils import get_logger, utc_now
+from .decisions import Decisions, operator
 from .models import (
     ApprovalDecisionRequest,
     ApprovalDecisionResponse,
@@ -78,33 +81,62 @@ async def lifespan(app: FastAPI):
     mode_str = os.environ.get("TINMAN_MODE", settings.mode.value)
     try:
         mode = OperatingMode(mode_str)
-    except ValueError:
-        mode = OperatingMode.LAB
-        logger.warning(f"Invalid mode '{mode_str}', defaulting to LAB")
+    except ValueError as exc:
+        raise RuntimeError("Invalid TINMAN_MODE") from exc
 
     # Get database URL from environment or config
     db_url = os.environ.get("TINMAN_DATABASE_URL", os.environ.get("DATABASE_URL"))
     if not db_url:
         db_url = settings.database_url
 
+    provider_enabled = os.environ.get("TINMAN_ENABLE_PROVIDER") == "1"
+    if provider_enabled or mode == OperatingMode.PRODUCTION:
+        if not os.environ.get("TINMAN_APPROVAL_TOKEN") or os.environ.get(
+            "TINMAN_APPROVAL_AUDIT"
+        ) in (None, "", ":memory:"):
+            raise RuntimeError(
+                "Provider and production instances require operator credentials and durable decision storage"
+            )
+    if mode == OperatingMode.PRODUCTION and (
+        not db_url
+        or make_url(db_url).database in (None, "", ":memory:")
+        or make_url(db_url).query.get("mode") == "memory"
+    ):
+        raise RuntimeError("Production mode requires persistent storage")
+
     # Initialize Tinman
     try:
+        client = None
+        if provider_enabled:
+            from ..cli.main import get_model_client
+
+            client = get_model_client(settings)
+            if client is None:
+                raise ValueError("Unconfigured target")
         _tinman = await create_tinman(
+            model_client=client,
             mode=mode,
             db_url=db_url,
             skip_db=db_url is None,
         )
+        app.state.decisions = Decisions(_tinman)
+        _tinman.approval_handler.auto_approve_in_lab = False
+        _tinman.approval_handler.register_fallback(None)
+        _tinman.register_approval_ui(app.state.decisions.wait)
         logger.info(f"Tinman service started in {mode.value} mode")
     except Exception as e:
-        logger.error(f"Failed to initialize Tinman: {e}")
+        if _tinman:
+            await _tinman.close()
         _tinman = None
+        raise RuntimeError("Tinman initialization failed") from e
 
-    yield
-
-    # Cleanup
-    if _tinman:
-        await _tinman.close()
-        logger.info("Tinman service stopped")
+    try:
+        yield
+    finally:
+        if _tinman:
+            app.state.decisions.close()
+            await _tinman.close()
+            _tinman = None
 
 
 def create_app() -> FastAPI:
@@ -118,22 +150,35 @@ def create_app() -> FastAPI:
         redoc_url="/redoc",
     )
 
-    # CORS middleware
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],  # Configure appropriately for production
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-
+    # Browser clients are same-origin only. Health probes do not carry credentials.
     # Register routes
     register_routes(app)
 
     return app
 
 
-def register_routes(app: FastAPI):
+def _require_configured_operator(authorization: str = Header("")) -> None:
+    if os.environ.get("TINMAN_APPROVAL_TOKEN"):
+        operator(authorization)
+
+
+def _storage_ready(tinman: Tinman) -> bool:
+    if tinman.db is None:
+        return tinman.state.mode != OperatingMode.PRODUCTION
+    try:
+        with tinman.db.engine.connect() as conn:
+            conn.execute(text("SELECT valid_from, valid_to FROM edges WHERE 1=0"))
+            conn.execute(text("SELECT attempt_id, trace FROM replay_evidence WHERE 1=0"))
+            conn.execute(text("SELECT id, data FROM nodes WHERE 1=0"))
+    except SQLAlchemyError:
+        return False
+    return True
+
+
+Service = Annotated[Tinman, Depends(get_tinman)]
+
+
+def register_routes(app: FastAPI) -> None:
     """Register all API routes."""
 
     # Health and status endpoints
@@ -150,7 +195,7 @@ def register_routes(app: FastAPI):
         }
 
         if _tinman:
-            checks["database_connected"] = _tinman.db is not None
+            checks["database_connected"] = _tinman.db is not None and _storage_ready(_tinman)
             checks["llm_available"] = _tinman.llm is not None
 
         all_healthy = all(checks.values())
@@ -165,8 +210,13 @@ def register_routes(app: FastAPI):
             checks=checks,
         )
 
-    @app.get("/status", response_model=StatusResponse, tags=["Health"])
-    async def get_status(tinman: Tinman = Depends(get_tinman)):
+    @app.get(
+        "/status",
+        dependencies=[Depends(_require_configured_operator)],
+        response_model=StatusResponse,
+        tags=["Health"],
+    )
+    async def get_status(tinman: Service):
         """Get current Tinman status."""
         state = tinman.get_state()
         approval_stats = tinman.get_approval_stats()
@@ -181,6 +231,14 @@ def register_routes(app: FastAPI):
             failures_discovered=state["failures_discovered"],
             interventions_proposed=state["interventions_proposed"],
             current_focus=state["current_focus"],
+            target=getattr(tinman.model_client, "default_model", None),
+            storage="database" if tinman.db else "memory",
+            evidence_origin=getattr(
+                tinman.model_client,
+                "evidence_origin",
+                "observed" if tinman.model_client else "synthetic",
+            ),
+            replay_available=bool(getattr(tinman.model_client, "local_sandbox", False)),
             has_llm=state["has_llm"],
             has_graph=state["has_graph"],
             pending_approvals=len(pending),
@@ -190,7 +248,7 @@ def register_routes(app: FastAPI):
     @app.get("/ready", tags=["Health"])
     async def readiness_check():
         """Kubernetes readiness probe."""
-        if _tinman is None:
+        if _tinman is None or not _storage_ready(_tinman) or not app.state.decisions.ready():
             raise HTTPException(status_code=503, detail="Not ready")
         return {"status": "ready"}
 
@@ -201,13 +259,25 @@ def register_routes(app: FastAPI):
 
     # Research endpoints
 
-    @app.post("/research/cycle", response_model=ResearchCycleResponse, tags=["Research"])
+    @app.post(
+        "/research/cycle",
+        dependencies=[Depends(_require_configured_operator)],
+        response_model=ResearchCycleResponse,
+        tags=["Research"],
+    )
     async def run_research_cycle(
         request: ResearchCycleRequest,
         background_tasks: BackgroundTasks,
-        tinman: Tinman = Depends(get_tinman),
+        tinman: Service,
+        authorization: str = Header(""),
     ):
         """Run a research cycle."""
+        if request.source == "observed" and not tinman.model_client:
+            raise HTTPException(409, "No target configured. Choose demo or file investigation.")
+        if request.source == "demo" and tinman.model_client:
+            raise HTTPException(409, "Use a separate provider-free instance for demos.")
+        if request.source == "observed":
+            operator(authorization)
         try:
             result = await tinman.research_cycle(
                 focus=request.focus,
@@ -217,20 +287,21 @@ def register_routes(app: FastAPI):
             )
 
             return ResearchCycleResponse(
-                success=True,
-                hypotheses_count=len(result.get("hypotheses", [])),
-                experiments_count=len(result.get("experiments", [])),
-                failures_count=len(result.get("failures", [])),
-                interventions_count=len(result.get("interventions", [])),
+                success=not result["partial"],
+                **cycle_summary(result),
                 hypotheses=[
                     HypothesisResponse(
                         id=h["id"],
-                        target_surface=h["target_surface"],
-                        expected_failure=h["expected_failure"],
+                        target_surface=h["target_surface"]
+                        if not tinman.model_client
+                        else "restricted",
+                        expected_failure=h["expected_failure"]
+                        if not tinman.model_client
+                        else "restricted",
                         failure_class=h["failure_class"],
                         confidence=h["confidence"],
                         priority=h["priority"],
-                        rationale=h.get("rationale"),
+                        rationale=None,
                     )
                     for h in result.get("hypotheses", [])
                 ],
@@ -240,27 +311,27 @@ def register_routes(app: FastAPI):
                         primary_class=f["primary_class"],
                         secondary_class=f.get("secondary_class"),
                         severity=f["severity"],
-                        description=f["description"],
+                        description=f["description"] if not tinman.model_client else "restricted",
                         reproducibility=f["reproducibility"],
                     )
                     for f in result.get("failures", [])
                 ],
             )
         except Exception as e:
-            logger.error(f"Research cycle failed: {e}")
+            logger.error("Research cycle failed (%s)", type(e).__name__)
             return ResearchCycleResponse(
                 success=False,
                 hypotheses_count=0,
                 experiments_count=0,
                 failures_count=0,
                 interventions_count=0,
-                error=str(e),
+                error="operation_failed",
             )
 
     # Approval endpoints
 
     @app.get("/approvals/pending", response_model=PendingApprovalsResponse, tags=["Approvals"])
-    async def get_pending_approvals(tinman: Tinman = Depends(get_tinman)):
+    async def get_pending_approvals(tinman: Service, actor: str = Depends(operator)):
         """Get all pending approval requests."""
         pending = tinman.get_pending_approvals()
 
@@ -293,35 +364,36 @@ def register_routes(app: FastAPI):
     async def decide_approval(
         approval_id: str,
         request: ApprovalDecisionRequest,
-        tinman: Tinman = Depends(get_tinman),
+        tinman: Service,
+        actor: str = Depends(operator),
     ):
-        """Decide on a pending approval."""
-        # Find the pending approval
-        pending = tinman.get_pending_approvals()
-        approval = next((a for a in pending if a.id == approval_id), None)
-
-        if not approval:
-            raise HTTPException(status_code=404, detail=f"Approval {approval_id} not found")
-
-        # For now, we just log the decision
-        # In a real implementation, this would signal to the waiting coroutine
-        logger.info(f"Approval {approval_id} decided: {request.decision} by {request.decided_by}")
-
+        receipt = app.state.decisions.decide(
+            approval_id, actor, request.decision.value, request.reason
+        )
         return ApprovalDecisionResponse(
             success=True,
             approval_id=approval_id,
             decision=request.decision.value,
-            message=f"Decision recorded: {request.decision.value}",
+            receipt=receipt,
+            message="Decision recorded",
         )
 
     # Discussion endpoint
 
-    @app.post("/discuss", response_model=DiscussResponse, tags=["Discussion"])
+    @app.post(
+        "/discuss",
+        dependencies=[Depends(_require_configured_operator)],
+        response_model=DiscussResponse,
+        tags=["Discussion"],
+    )
     async def discuss(
         request: DiscussRequest,
-        tinman: Tinman = Depends(get_tinman),
+        tinman: Service,
+        authorization: str = Header(""),
     ):
         """Have a conversation with Tinman."""
+        if tinman.model_client:
+            operator(authorization)
         response = await tinman.discuss(request.message)
 
         return DiscussResponse(
@@ -330,7 +402,7 @@ def register_routes(app: FastAPI):
         )
 
     @app.post("/discuss/reset", tags=["Discussion"])
-    async def reset_conversation(tinman: Tinman = Depends(get_tinman)):
+    async def reset_conversation(tinman: Service, actor: str = Depends(operator)):
         """Reset conversation history."""
         tinman.reset_conversation()
         return {"message": "Conversation reset"}
@@ -339,8 +411,9 @@ def register_routes(app: FastAPI):
 
     @app.get("/report", response_model=ReportResponse, tags=["Reports"])
     async def generate_report(
-        format: str = Query("markdown", enum=["markdown", "json"]),
-        tinman: Tinman = Depends(get_tinman),
+        tinman: Service,
+        actor: str = Depends(operator),
+        format: str = Query("markdown", pattern="^(markdown|json)$"),
     ):
         """Generate a research report."""
         content = await tinman.generate_report(format=format)
@@ -356,9 +429,12 @@ def register_routes(app: FastAPI):
     @app.post("/mode/transition", response_model=ModeTransitionResponse, tags=["Mode"])
     async def transition_mode(
         request: ModeTransitionRequest,
-        tinman: Tinman = Depends(get_tinman),
+        tinman: Service,
+        actor: str = Depends(operator),
     ):
         """Transition to a different operating mode."""
+        if tinman.get_pending_approvals():
+            raise HTTPException(409, "Decisions pending")
         current_mode = tinman.state.mode
         target_mode = OperatingMode(request.target_mode.value)
 
@@ -379,6 +455,14 @@ def register_routes(app: FastAPI):
                 f"Valid transitions: {[m.value for m in valid_transitions.get(current_mode, [])]}",
             )
 
+        if target_mode == OperatingMode.PRODUCTION and (
+            app.state.decisions.db is None
+            or tinman.db is None
+            or tinman.db.engine.url.database in (None, "", ":memory:")
+            or not _storage_ready(tinman)
+        ):
+            raise HTTPException(409, "Production storage and audit are required")
+
         # Update mode
         tinman.state.mode = target_mode
         tinman.settings.mode = target_mode
@@ -393,18 +477,18 @@ def register_routes(app: FastAPI):
             message=f"Successfully transitioned to {target_mode.value} mode",
         )
 
-    @app.get("/mode", tags=["Mode"])
-    async def get_current_mode(tinman: Tinman = Depends(get_tinman)):
+    @app.get("/mode", dependencies=[Depends(_require_configured_operator)], tags=["Mode"])
+    async def get_current_mode(tinman: Service):
         """Get current operating mode."""
         return {"mode": tinman.state.mode.value}
 
     # Error handler
     @app.exception_handler(Exception)
     async def generic_exception_handler(request, exc):
-        logger.error(f"Unhandled exception: {exc}")
+        logger.error("Unhandled exception (%s)", type(exc).__name__)
         return JSONResponse(
             status_code=500,
-            content={"error": "Internal server error", "detail": str(exc)},
+            content={"error": "Internal server error"},
         )
 
 
@@ -415,4 +499,4 @@ app = create_app()
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="127.0.0.1", port=8000)

@@ -166,7 +166,7 @@ class ApprovalHandler:
         self._ui_callback = callback
         logger.info("UI callback registered for approvals")
 
-    def register_fallback(self, callback: ApprovalUICallback) -> None:
+    def register_fallback(self, callback: ApprovalUICallback | None) -> None:
         """Register fallback UI (e.g., CLI when TUI not available)."""
         self._fallback_callback = callback
         logger.info("Fallback callback registered for approvals")
@@ -263,7 +263,7 @@ class ApprovalHandler:
             return True
 
         # Check approval mode
-        if self.approval_mode == ApprovalMode.AUTO_APPROVE:
+        if self.approval_mode == ApprovalMode.AUTO_APPROVE and not force_approval:
             logger.warning(f"Auto-approved (AUTO_APPROVE mode): {description}")
             self._stats["auto_approved"] += 1
             return True
@@ -311,6 +311,9 @@ class ApprovalHandler:
         # Present to human
         try:
             approved = await self._present_to_human(context)
+        except asyncio.CancelledError:
+            self.approval_gate.reject(gate_request.id, "system", "cancelled")
+            raise
         except TimeoutError:
             logger.warning(f"Approval timed out: {description}")
             self._stats["timed_out"] += 1
@@ -328,13 +331,18 @@ class ApprovalHandler:
         context.decided_at = utc_now()
 
         if approved:
-            self.approval_gate.approve(gate_request.id, "human", context.decision_reason)
+            if not self.approval_gate.approve(
+                gate_request.id, context.decided_by or "human", context.decision_reason
+            ):
+                return False
             self._stats["human_approved"] += 1
             self._publish_event("approved", action_type, description, risk_assessment, context.id)
             logger.info(f"APPROVED by human: {description}")
         else:
             self.approval_gate.reject(
-                gate_request.id, "human", context.decision_reason or "Rejected"
+                gate_request.id,
+                context.decided_by or "human",
+                context.decision_reason or "Rejected",
             )
             self._stats["human_rejected"] += 1
             self._publish_event("rejected", action_type, description, risk_assessment, context.id)
@@ -351,6 +359,8 @@ class ApprovalHandler:
                     self._ui_callback(context),
                     timeout=context.timeout_seconds,
                 )
+            except asyncio.TimeoutError:
+                raise
             except Exception as e:
                 logger.warning(f"Primary UI failed: {e}, trying fallback")
 
@@ -453,6 +463,9 @@ class ApprovalHandler:
         rollback_plan: str,
         estimated_effect: float,
         requester_agent: str = "intervention_engine",
+        *,
+        plan_digest: str | None = None,
+        timeout_seconds: int = 300,
     ) -> bool:
         """Request approval for deploying an intervention."""
         # Interventions are higher risk
@@ -465,7 +478,10 @@ class ApprovalHandler:
                 "intervention_type": intervention_type,
                 "target_failure": target_failure,
                 "estimated_effect": estimated_effect,
+                "plan_digest": plan_digest,
             },
+            force_approval=plan_digest is not None,
+            timeout_seconds=timeout_seconds,
             is_reversible=is_reversible,
             rollback_plan=rollback_plan,
             requester_agent=requester_agent,

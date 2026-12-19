@@ -1,5 +1,7 @@
 # Memory Graph
 
+See [offline investigation](OFFLINE.md) for the synthetic booking example, evidence retention and current approval limits.
+
 This document provides complete documentation for Tinman's Research Memory Graph—the temporal knowledge store that tracks all discoveries, relationships, and behavioral lineages.
 
 ---

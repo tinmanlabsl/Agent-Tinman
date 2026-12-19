@@ -1,5 +1,7 @@
 # Integration Guide
 
+See [offline investigation](OFFLINE.md) for the synthetic booking example, evidence retention and current approval limits.
+
 This document covers how to integrate Tinman into existing AI systems, pipelines, and workflows.
 
 ---

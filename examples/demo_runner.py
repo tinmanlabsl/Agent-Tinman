@@ -6,7 +6,6 @@ import os
 import subprocess
 import sys
 
-
 DEMO_COMMANDS = {
     "github": [sys.executable, "-m", "tinman.demo.github_demo"],
     "huggingface": [sys.executable, "-m", "tinman.demo.huggingface_demo"],
@@ -37,8 +36,8 @@ def main() -> None:
 
     _check_env(args.demo)
 
-            cmd = list(DEMO_COMMANDS[args.demo]) + extra
-            raise SystemExit(subprocess.call(cmd))
+    cmd = list(DEMO_COMMANDS[args.demo]) + extra
+    raise SystemExit(subprocess.call(cmd))
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -46,9 +46,12 @@ class DecisionEnum(str, Enum):
 class ResearchCycleRequest(BaseModel):
     """Request to run a research cycle."""
 
+    source: Literal["demo", "observed"] = "demo"
     focus: str | None = Field(None, description="Focus area for research")
     max_hypotheses: int = Field(5, ge=1, le=50, description="Maximum hypotheses to generate")
-    max_experiments: int = Field(3, ge=1, le=20, description="Maximum experiments per hypothesis")
+    max_experiments: int = Field(
+        3, ge=1, le=20, description="Maximum experiments across all hypotheses"
+    )
     runs_per_experiment: int = Field(5, ge=1, le=100, description="Runs per experiment")
 
 
@@ -57,7 +60,9 @@ class ApprovalDecisionRequest(BaseModel):
 
     decision: DecisionEnum = Field(..., description="Approval decision")
     reason: str | None = Field(None, description="Reason for decision")
-    decided_by: str = Field(..., description="Who made the decision")
+    decided_by: str | None = Field(
+        None, description="Legacy input ignored. The authenticated operator owns the decision."
+    )
 
 
 class DiscussRequest(BaseModel):
@@ -127,6 +132,14 @@ class ResearchCycleResponse(BaseModel):
     """Response from a research cycle."""
 
     success: bool
+    cycle_id: str | None = None
+    attempts: list[dict[str, Any]] = []
+    attempt_count: int = 0
+    partial: bool = True
+    evidence_origin: str = "unknown"
+    reasons: list[str] = []
+    skipped_experiments: list[str] = []
+    simulations: list[dict[str, Any]] = []
     hypotheses_count: int
     experiments_count: int
     failures_count: int
@@ -167,6 +180,7 @@ class ApprovalDecisionResponse(BaseModel):
 
     success: bool
     approval_id: str
+    receipt: str
     decision: str
     message: str
 
@@ -182,6 +196,10 @@ class StatusResponse(BaseModel):
     failures_discovered: int
     interventions_proposed: int
     current_focus: str | None = None
+    target: str | None = None
+    storage: str = "memory"
+    evidence_origin: str = "unknown"
+    replay_available: bool = False
     has_llm: bool
     has_graph: bool
     pending_approvals: int

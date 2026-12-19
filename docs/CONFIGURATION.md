@@ -1,5 +1,7 @@
 # Configuration Reference
 
+See [offline investigation](OFFLINE.md) for the synthetic booking example, evidence retention and current approval limits.
+
 This document provides a complete reference for all Tinman configuration options.
 
 ---

@@ -118,6 +118,9 @@ class AdapterRegistry:
                         return "json_simple"
             return None
 
+        if "results" in data or ("v" in data and "kind" in data):
+            return "portable"
+
         # OTLP format
         if "resourceSpans" in data:
             return "otlp"
@@ -178,6 +181,8 @@ class AdapterRegistry:
                 is_valid, errors = adapter.validate(data)
                 if is_valid:
                     return list(adapter.parse(data))
+                if detected=="portable":
+                    raise ValueError("Malformed portable report")
                 logger.warning(f"Detected format '{detected}' but validation failed: {errors}")
 
         # Try all adapters
@@ -248,9 +253,11 @@ def get_default_registry() -> AdapterRegistry:
         from .datadog import DatadogAdapter, DatadogV2Adapter
         from .json_adapter import JSONAdapter, SimplifiedJSONAdapter
         from .otlp import OTLPAdapter
+        from .portable import ReportAdapter
         from .xray import XRayAdapter
 
         _default_registry = AdapterRegistry()
+        _default_registry.register(ReportAdapter)
         _default_registry.register(OTLPAdapter)
         _default_registry.register(DatadogAdapter)
         _default_registry.register(DatadogV2Adapter)

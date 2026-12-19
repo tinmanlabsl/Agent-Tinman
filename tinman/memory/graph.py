@@ -1,7 +1,11 @@
 """Research Memory Graph - core API for behavioral lineage tracking."""
 
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from ..agents.experiment_executor import ExperimentResult
+    from ..db.connection import Database
 
 from sqlalchemy.orm import Session
 
@@ -61,6 +65,11 @@ class MemoryGraph:
         metadata: dict[str, Any] | None = None,
     ) -> Edge:
         """Create and add an edge between two nodes."""
+        if not self.get_node(src_id) or not self.get_node(dst_id):
+            raise ValueError("Missing edge endpoint")
+        for existing in self.repo.get_outgoing_edges(src_id, relation):
+            if existing.dst_id == dst_id:
+                return existing
         edge = Edge(
             src_id=src_id,
             dst_id=dst_id,
@@ -214,6 +223,51 @@ class MemoryGraph:
         logger.info(f"Recorded experiment: {node.id}")
         return node
 
+    def record_attempts(self, result: "ExperimentResult", model_meta: dict[str, Any]) -> None:
+        from ..db.models import ReplayEvidence
+
+        if not self.update_node_data(
+            result.experiment_id,
+            {
+                key: getattr(result, key)
+                for key in (
+                    "total_runs",
+                    "failures_triggered",
+                    "reproduction_rate",
+                    "hypothesis_validated",
+                    "successful_runs",
+                    "total_tokens",
+                    "total_duration_ms",
+                    "stop_reason",
+                    "unattempted_cases",
+                )
+            },
+        ):
+            raise ValueError("Missing experiment")
+        for run in result.runs:
+            data = {**model_meta, **run.summary(), "result_id": result.id}
+            if run.origin != "synthetic" or not run.success:
+                data["evidence_ref"] = None
+            self.add_node(Node(id=run.id, node_type=NodeType.RUN, data=data))
+            self.link(result.experiment_id, run.id, EdgeRelation.EXECUTED_AS)
+            if data["evidence_ref"]:
+                self.repo.session.add(ReplayEvidence(attempt_id=run.id, trace=run.trace))
+
+    def supporting_traces(self, failure_id: str) -> list[dict[str, Any]]:
+        from ..db.models import ReplayEvidence
+
+        traces = []
+        for run in self.get_neighbors(failure_id, EdgeRelation.OBSERVED_IN):
+            if run.node_type == NodeType.RUN and run.data.get("evidence_ref") == run.id:
+                record = self.repo.session.get(ReplayEvidence, run.id)
+                if record and record.trace.get("attempt_id") == run.id:
+                    traces.append(record.trace)
+        return traces
+
+    def record_simulation(self, node: Node) -> None:
+        self.add_node(node)
+        self.link(node.data["intervention_id"], node.id, EdgeRelation.SIMULATED_BY)
+
     def record_failure(
         self,
         run_id: str,
@@ -223,6 +277,8 @@ class MemoryGraph:
         trigger_signature: list[str],
         reproducibility: float = 0.0,
         parent_failure_id: str | None = None,
+        failure_id: str | None = None,
+        other_runs: tuple[str, ...] = (),
         **extra_data: Any,
     ) -> Node:
         """Record a discovered failure, linked to its experiment run."""
@@ -237,10 +293,14 @@ class MemoryGraph:
             is_resolved=False,
             **extra_data,
         )
+        if failure_id:
+            node.id = failure_id
         self.add_node(node)
-
-        # Link to run
-        self.link(node.id, run_id, EdgeRelation.OBSERVED_IN)
+        for attempt in dict.fromkeys((run_id, *other_runs)):
+            run = self.get_node(attempt)
+            if not run or run.node_type != NodeType.RUN:
+                raise ValueError("Missing supporting attempt")
+            self.link(node.id, attempt, EdgeRelation.OBSERVED_IN)
 
         # Link to parent failure (evolution)
         if parent_failure_id:
@@ -257,6 +317,7 @@ class MemoryGraph:
         expected_gains: dict[str, float],
         expected_regressions: dict[str, float],
         risk_tier: str,
+        intervention_id: str | None = None,
     ) -> Node:
         """Record a proposed intervention, linked to the failure it addresses."""
         from .models import create_intervention_node
@@ -268,6 +329,8 @@ class MemoryGraph:
             expected_regressions=expected_regressions,
             risk_tier=risk_tier,
         )
+        if intervention_id:
+            node.id = intervention_id
         self.add_node(node)
 
         # Link to failure
@@ -329,3 +392,29 @@ class MemoryGraph:
             nodes = self.repo.get_nodes_by_type(node_type, valid_only=False, limit=10000)
             stats[node_type.value] = len(nodes)
         return stats
+
+
+class TransactionalGraph:
+    """Open one session per synchronous graph operation, never over an await."""
+
+    def __init__(self, database: "Database", repository: bool = False) -> None:
+        self.database = database
+        self.repository = repository
+
+    @property
+    def repo(self) -> "TransactionalGraph":
+        return TransactionalGraph(self.database, repository=True)
+
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        target = GraphRepository if self.repository else MemoryGraph
+        if name.startswith("_") or not callable(getattr(target, name, None)):
+            raise AttributeError(name)
+
+        def invoke(*args: Any, **kwargs: Any) -> Any:
+            with self.database.session() as session:
+                return getattr(target(session), name)(*args, **kwargs)
+
+        return invoke
+
+
+GraphHandle = MemoryGraph | TransactionalGraph

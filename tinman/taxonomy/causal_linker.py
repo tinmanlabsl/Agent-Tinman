@@ -177,7 +177,9 @@ class CausalLinker:
             if "error" in trace:
                 evidence.append(f"Error: {trace['error']}")
             if "tool_calls" in trace:
-                evidence.append(f"Tool calls: {len(trace['tool_calls'])}")
+                evidence.append(
+                    f"Tool calls: {trace['tool_calls'] if isinstance(trace['tool_calls'], int) else len(trace['tool_calls'])}"
+                )
 
         return CausalLink(
             cause_type=cause_type,

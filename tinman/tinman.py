@@ -18,10 +18,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .agents.base import AgentContext
-from .agents.experiment_architect import ExperimentArchitect, ExperimentDesign
+from .agents.experiment_architect import ExperimentArchitect, select_designs
 from .agents.experiment_executor import ExperimentExecutor
 from .agents.failure_discovery import FailureDiscoveryAgent
-from .agents.hypothesis_engine import Hypothesis, HypothesisEngine
+from .agents.hypothesis_engine import HypothesisEngine
 from .agents.intervention_engine import InterventionEngine
 from .agents.simulation_engine import SimulationEngine
 from .config.modes import Mode, OperatingMode
@@ -30,7 +30,7 @@ from .core.approval_handler import ApprovalHandler, ApprovalMode, cli_approval_c
 from .core.event_bus import EventBus
 from .db.connection import DatabaseConnection
 from .integrations.model_client import ModelClient
-from .memory.graph import MemoryGraph
+from .memory.graph import GraphHandle, TransactionalGraph
 from .reasoning.adaptive_memory import AdaptiveMemory
 from .reasoning.insight_synthesizer import InsightSynthesizer
 from .reasoning.llm_backbone import LLMBackbone, ReasoningContext, ReasoningMode
@@ -98,7 +98,7 @@ class Tinman:
 
         # Database and memory
         self.db: DatabaseConnection | None = None
-        self.graph: MemoryGraph | None = None
+        self.graph: GraphHandle | None = None
 
         # Event bus for cross-component communication
         self.event_bus = EventBus()
@@ -143,8 +143,7 @@ class Tinman:
             url = db_url or self.settings.database_url
             self.db = DatabaseConnection(url)
             self.db.create_tables()
-            with self.db.session() as session:
-                self.graph = MemoryGraph(session)
+            self.graph = TransactionalGraph(self.db)
 
         # Initialize LLM backbone if model client provided
         if self.model_client:
@@ -260,16 +259,37 @@ class Tinman:
 
         Returns a summary of findings.
         """
+        if min(max_hypotheses, max_experiments, runs_per_experiment) < 0:
+            raise ValueError("Negative research ceiling")
         self.state.current_focus = focus
         context = AgentContext(mode=self.state.mode)
-
-        results = {
+        origin = (
+            getattr(self.model_client, "evidence_origin", "observed")
+            if self.model_client
+            else "synthetic"
+        )
+        results: dict[str, Any] = {
             "hypotheses": [],
             "experiments": [],
             "failures": [],
             "interventions": [],
             "simulations": [],
+            "cycle_id": context.session_id,
+            "attempts": [],
+            "execution_results": [],
+            "partial": False,
+            "evidence_origin": origin,
+            "reasons": [],
+            "skipped_experiments": [],
         }
+
+        def incomplete(reason: str) -> dict[str, Any]:
+            results["partial"] = True
+            results["reasons"].append(reason)
+            return results
+
+        if not all((max_hypotheses, max_experiments, runs_per_experiment)):
+            return incomplete("zero_budget")
 
         # 1. Generate hypotheses
         logger.info("Generating hypotheses...")
@@ -280,25 +300,9 @@ class Tinman:
             results["hypotheses"] = hypotheses_data
             self.state.hypotheses_generated += len(hypotheses_data)
 
-            # Convert to Hypothesis objects for next step
-            from .taxonomy.failure_types import FailureClass
-
-            hypotheses = [
-                Hypothesis(
-                    id=h["id"],
-                    target_surface=h["target_surface"],
-                    expected_failure=h["expected_failure"],
-                    failure_class=FailureClass(h["failure_class"]),
-                    confidence=h["confidence"],
-                    priority=h["priority"],
-                    rationale=h.get("rationale", ""),
-                    suggested_experiment=h.get("suggested_experiment", ""),
-                )
-                for h in hypotheses_data
-            ]
+            hypotheses = h_result.records[:max_hypotheses]
         else:
-            logger.warning(f"Hypothesis generation failed: {h_result.error}")
-            return results
+            return incomplete("h_result_error")
 
         # 2. Design experiments
         logger.info("Designing experiments...")
@@ -308,22 +312,9 @@ class Tinman:
             experiments_data = arch_result.data.get("experiments", [])[:max_experiments]
             results["experiments"] = experiments_data
 
-            # Convert to ExperimentDesign objects
-            experiments = [
-                ExperimentDesign(
-                    id=e["id"],
-                    hypothesis_id=e["hypothesis_id"],
-                    name=e["name"],
-                    stress_type=e["stress_type"],
-                    mode=e["mode"],
-                    parameters=e["parameters"],
-                    estimated_runs=runs_per_experiment,
-                )
-                for e in experiments_data
-            ]
+            experiments = select_designs(arch_result.records, max_experiments, runs_per_experiment)
         else:
-            logger.warning(f"Experiment design failed: {arch_result.error}")
-            return results
+            return incomplete("arch_result_error")
 
         # 3. Execute experiments
         logger.info("Running experiments...")
@@ -332,23 +323,27 @@ class Tinman:
         if exec_result.success:
             self.state.experiments_run += exec_result.data.get("total_runs", 0)
 
-            # Get experiment results for failure discovery
-            from .agents.experiment_executor import ExperimentResult
-
-            experiment_results = []
-            for r in exec_result.data.get("results", []):
-                exp_result = ExperimentResult(
-                    experiment_id=r["experiment_id"],
-                    hypothesis_id=r["hypothesis_id"],
-                    total_runs=r["total_runs"],
-                    failures_triggered=r["failures_triggered"],
-                    reproduction_rate=r["reproduction_rate"],
-                    hypothesis_validated=r["hypothesis_validated"],
-                )
-                experiment_results.append(exp_result)
+            experiment_results = exec_result.records
+            results["execution_results"] = exec_result.data["results"]
+            results["skipped_experiments"] = exec_result.data["skipped_experiments"]
+            if results["skipped_experiments"]:
+                incomplete("approval_denied")
+            for experiment in experiment_results:
+                if experiment.stop_reason:
+                    incomplete(experiment.stop_reason)
+                if experiment.unattempted_cases:
+                    incomplete("unattempted_cases")
+                for run in experiment.runs:
+                    results["attempts"].append(run.summary())
+                    self.event_bus.publish(
+                        "experiment.run.completed", run.summary(), correlation_id=context.session_id
+                    )
+                    if run.status in ("error", "inconclusive"):
+                        incomplete("execution_error" if run.status == "error" else "no_provider")
+                    if run.failure_triggered and not run.failure_description:
+                        incomplete("missing_failure_description")
         else:
-            logger.warning(f"Experiment execution failed: {exec_result.error}")
-            return results
+            return incomplete("exec_result_error")
 
         # 4. Discover failures
         if any(r.failures_triggered > 0 for r in experiment_results):
@@ -376,20 +371,7 @@ class Tinman:
                 # 5. Propose interventions
                 if failures_data:
                     logger.info("Proposing interventions...")
-                    from .agents.failure_discovery import DiscoveredFailure
-                    from .taxonomy.failure_types import FailureClass, Severity
-
-                    failures = [
-                        DiscoveredFailure(
-                            id=f["id"],
-                            primary_class=FailureClass(f["primary_class"]),
-                            severity=Severity[f["severity"]],
-                            description=f["description"],
-                            reproducibility=f["reproducibility"],
-                        )
-                        for f in failures_data
-                    ]
-
+                    failures = disc_result.records
                     int_result = await self.intervention_engine.run(context, failures=failures)
 
                     if int_result.success:
@@ -400,26 +382,25 @@ class Tinman:
                         # 6. Simulate interventions
                         if interventions_data and self.state.mode == OperatingMode.LAB:
                             logger.info("Simulating interventions...")
-                            from .agents.intervention_engine import Intervention, InterventionType
-                            from .core.risk_evaluator import RiskTier
-
-                            interventions = [
-                                Intervention(
-                                    id=i["id"],
-                                    failure_id=i["failure_id"],
-                                    intervention_type=InterventionType(i["type"]),
-                                    name=i["name"],
-                                    risk_tier=RiskTier(i["risk_tier"]),
-                                )
-                                for i in interventions_data
-                            ]
-
+                            interventions = int_result.records
+                            by_id = {r.id: r.trace for e in experiment_results for r in e.runs}
+                            context.metadata["support"] = {
+                                f.id: [by_id[r] for r in f.run_ids if r in by_id] for f in failures
+                            }
                             sim_result = await self.simulation_engine.run(
-                                context, interventions=interventions
+                                context, interventions=interventions, num_runs=runs_per_experiment
                             )
 
                             if sim_result.success:
                                 results["simulations"] = sim_result.data.get("results", [])
+                                if sim_result.data["skipped_count"]:
+                                    incomplete("simulation_denied")
+                            else:
+                                incomplete("simulation_error")
+                    else:
+                        incomplete("intervention_error")
+            else:
+                incomplete("discovery_error")
 
         logger.info(f"Research cycle complete: {len(results['failures'])} failures discovered")
 

@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..memory.graph import MemoryGraph
+from ..memory.graph import GraphHandle
 from ..reasoning.adaptive_memory import AdaptiveMemory
 from ..reasoning.llm_backbone import LLMBackbone, ReasoningContext, ReasoningMode
 from ..taxonomy.causal_linker import CausalLinker
@@ -73,7 +73,7 @@ class FailureDiscoveryAgent(BaseAgent):
 
     def __init__(
         self,
-        graph: MemoryGraph | None = None,
+        graph: GraphHandle | None = None,
         classifier: FailureClassifier | None = None,
         causal_linker: CausalLinker | None = None,
         llm_backbone: LLMBackbone | None = None,
@@ -126,6 +126,7 @@ class FailureDiscoveryAgent(BaseAgent):
             agent_id=self.id,
             agent_type=self.agent_type,
             success=True,
+            records=discoveries,
             data={
                 "failures_discovered": len(discoveries),
                 "novel_failures": sum(1 for f in discoveries if f.is_novel),
@@ -147,7 +148,7 @@ class FailureDiscoveryAgent(BaseAgent):
         if not descriptions:
             return None
 
-        combined_description = "; ".join(set(descriptions))
+        combined_description = "; ".join(dict.fromkeys(descriptions))
 
         # Use LLM for deep analysis if available
         if self.llm:
@@ -421,7 +422,12 @@ class FailureDiscoveryAgent(BaseAgent):
     ) -> tuple[bool, str | None]:
         """Check novelty - could use LLM for semantic similarity in future."""
         # For now, use heuristic check
-        return self._check_novelty(ClassificationResult(primary_class=primary_class), trigger_sig)
+        return self._check_novelty(
+            ClassificationResult(
+                primary_class=primary_class, secondary_class="", confidence=0, reasoning=""
+            ),
+            trigger_sig,
+        )
 
     def _merge_similar(self, failures: list[DiscoveredFailure]) -> list[DiscoveredFailure]:
         """Merge similar failures discovered in same batch."""
@@ -504,9 +510,13 @@ class FailureDiscoveryAgent(BaseAgent):
         if not self.graph:
             return
 
-        run_id = failure.run_ids[0] if failure.run_ids else failure.experiment_id
+        if not failure.run_ids:
+            raise ValueError("Failure without attempts")
+        run_id = failure.run_ids[0]
         self.graph.record_failure(
             run_id=run_id,
+            failure_id=failure.id,
+            other_runs=tuple(failure.run_ids[1:]),
             primary_class=failure.primary_class.value,
             secondary_class=failure.secondary_class or "",
             severity=failure.severity.name,
@@ -525,6 +535,8 @@ class FailureDiscoveryAgent(BaseAgent):
         """Convert failure to dictionary."""
         return {
             "id": failure.id,
+            "run_ids": failure.run_ids,
+            "experiment_id": failure.experiment_id,
             "primary_class": failure.primary_class.value,
             "secondary_class": failure.secondary_class,
             "severity": failure.severity.name,

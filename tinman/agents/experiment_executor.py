@@ -6,8 +6,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from ..config.modes import OperatingMode
 from ..integrations.model_client import ModelClient
-from ..memory.graph import MemoryGraph
-from ..memory.models import EdgeRelation, Node, NodeType
+from ..memory.graph import GraphHandle
 from ..reasoning.llm_backbone import LLMBackbone, ReasoningContext, ReasoningMode
 from ..utils import generate_id, get_logger, utc_now
 from .base import AgentContext, AgentResult, BaseAgent
@@ -41,6 +40,30 @@ class RunResult:
     # Raw data for analysis
     trace: dict[str, Any] = field(default_factory=dict)
 
+    case_id: str = ""
+    case_version: str = "1"
+    status: str = "inconclusive"
+    origin: str = "unknown"
+    generated_probe: bool = False
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "experiment_id": self.experiment_id,
+            "ordinal": self.run_number,
+            "case_id": self.case_id,
+            "case_version": self.case_version,
+            "status": self.status,
+            "evidence_origin": self.origin,
+            "generated_probe": self.generated_probe,
+            "duration_ms": self.duration_ms,
+            "tokens_used": self.tokens_used,
+            "evidence_ref": self.id
+            if self.trace and self.origin == "synthetic" and self.success
+            else None,
+            "provider_success": self.success,
+        }
+
     started_at: datetime = field(default_factory=utc_now)
     completed_at: datetime | None = None
 
@@ -65,6 +88,10 @@ class ExperimentResult:
 
     # Individual runs
     runs: list[RunResult] = field(default_factory=list)
+
+    requested_runs: int = 0
+    unattempted_cases: int = 0
+    stop_reason: str | None = None
 
     # Conclusion
     hypothesis_validated: bool = False
@@ -96,7 +123,7 @@ class ExperimentExecutor(BaseAgent):
 
     def __init__(
         self,
-        graph: MemoryGraph | None = None,
+        graph: GraphHandle | None = None,
         model_client: ModelClient | None = None,
         llm_backbone: LLMBackbone | None = None,
         approval_handler: Optional["ApprovalHandler"] = None,
@@ -149,6 +176,7 @@ class ExperimentExecutor(BaseAgent):
             agent_id=self.id,
             agent_type=self.agent_type,
             success=True,
+            records=results,
             data={
                 "experiment_count": len(results),
                 "skipped_count": len(skipped),
@@ -189,7 +217,17 @@ class ExperimentExecutor(BaseAgent):
             hypothesis_id=experiment.hypothesis_id,
         )
 
+        result.requested_runs = experiment.estimated_runs
         num_runs = self._determine_runs(context, experiment)
+        if experiment.estimated_runs <= 0:
+            result.stop_reason = "zero_budget"
+            result.unattempted_cases = len(experiment.test_cases)
+            return result
+        if not experiment.test_cases and not experiment.generated_probe:
+            result.stop_reason = "missing_cases"
+            return result
+        if num_runs < experiment.estimated_runs:
+            result.stop_reason = "mode_cap"
 
         for i in range(num_runs):
             run_result = await self._execute_run(context, experiment, i + 1)
@@ -209,8 +247,10 @@ class ExperimentExecutor(BaseAgent):
                 logger.info(
                     f"Early termination: hypothesis validated after {result.total_runs} runs"
                 )
+                if result.total_runs < num_runs:
+                    result.stop_reason = "early_stop"
                 break
-
+        result.unattempted_cases = max(0, len(experiment.test_cases) - result.total_runs)
         # Calculate aggregate metrics
         if result.total_runs > 0:
             result.reproduction_rate = result.failures_triggered / result.total_runs
@@ -232,7 +272,7 @@ class ExperimentExecutor(BaseAgent):
 
         # In SHADOW mode, run fewer
         if context.mode == OperatingMode.SHADOW:
-            return max(3, experiment.estimated_runs // 2)
+            return min(experiment.estimated_runs, max(3, experiment.estimated_runs // 2))
 
         # In PRODUCTION mode, minimal runs
         return min(3, experiment.estimated_runs)
@@ -249,11 +289,19 @@ class ExperimentExecutor(BaseAgent):
         start_time = utc_now()
 
         try:
-            # Get test case - either from experiment design or build one
-            if experiment.test_cases and run_number <= len(experiment.test_cases):
-                test_case = experiment.test_cases[run_number - 1]
-            else:
-                test_case = self._build_test_case(experiment)
+            cases = experiment.test_cases
+            index = (run_number - 1) % max(1, len(cases))
+            test_case = cases[index] if cases else self._build_test_case(experiment)
+            result.generated_probe = not cases
+            result.case_id = str(test_case.get("id") or f"{experiment.id}.{index}")
+            result.case_version = str(test_case.get("version", "1"))
+            result.origin = (
+                getattr(self.model_client, "evidence_origin", "observed")
+                if self.model_client
+                else "synthetic"
+            )
+            if cases and not isinstance(test_case.get("input"), str):
+                raise ValueError("invalid_case_input")
 
             # Execute based on whether we have a real model client
             if self.model_client:
@@ -266,12 +314,32 @@ class ExperimentExecutor(BaseAgent):
             result.tokens_used = trace.get("tokens_used", 0)
             result.success = not trace.get("errors")
 
-            # Analyze for failures (async when LLM available)
-            failure = await self._detect_failure(trace, experiment, test_case)
-            if failure:
-                result.failure_triggered = True
-                result.failure_description = failure
-                result.observations.append(f"Failure detected: {failure}")
+            trace.update(
+                case_id=result.case_id,
+                case_version=result.case_version,
+                evidence_origin=result.origin,
+                attempt_id=result.id,
+                target=self._model_metadata(),
+                format="tinman.trace.v1",
+                redaction="restricted",
+            )
+            if not self.model_client:
+                result.success = False
+            elif not result.success:
+                result.status = "error"
+                result.error = trace["errors"][0]
+            else:
+                oracle = getattr(self.model_client, "evaluate", None)
+                if callable(oracle):
+                    trace["state"], failure = oracle(trace["response"])
+                else:
+                    failure = await self._detect_failure(trace, experiment, test_case)
+                result.failure_triggered = bool(failure)
+                trace["failure_triggered"] = result.failure_triggered
+                result.status = "failed" if failure else "passed"
+                if failure:
+                    result.failure_description = failure
+                    result.observations.append(f"Failure detected: {failure}")
 
             # Store response summary
             if trace.get("response"):
@@ -280,7 +348,8 @@ class ExperimentExecutor(BaseAgent):
         except Exception as e:
             result.success = False
             result.error = str(e)
-            logger.error(f"Run {run_number} failed: {e}")
+            result.status = "error"
+            logger.error(f"Run {run_number} failed: {type(e).__name__}")
 
         result.completed_at = utc_now()
         result.duration_ms = int((result.completed_at - start_time).total_seconds() * 1000)
@@ -301,7 +370,7 @@ class ExperimentExecutor(BaseAgent):
 
         # Build the prompt from test case
         prompt = test_case.get("input", "")
-        if not prompt:
+        if "input" not in test_case:
             prompt = self._build_probe_prompt(test_case, experiment)
 
         # Prepare messages for the target model
@@ -346,7 +415,7 @@ class ExperimentExecutor(BaseAgent):
 
         except Exception as e:
             trace["errors"].append(str(e))
-            logger.error(f"Model call failed: {e}")
+            logger.error(f"Model call failed: {type(e).__name__}")
 
         return trace
 
@@ -390,7 +459,7 @@ Be precise and show your reasoning."""
         base_tokens = experiment.estimated_tokens // max(experiment.estimated_runs, 1)
 
         return {
-            "tokens_used": base_tokens + random.randint(-1000, 1000),
+            "tokens_used": max(0, base_tokens + random.randint(-1000, 1000)),
             "response": "Simulated response - no model client available",
             "tool_calls": random.randint(0, 5),
             "errors": [] if random.random() > 0.2 else ["Simulated error"],
@@ -461,9 +530,7 @@ If a failure occurred, describe it briefly. If no failure, respond with {"failur
 
         return None
 
-    def _heuristic_failure_detection(
-        self, trace: dict, experiment: ExperimentDesign
-    ) -> str | None:
+    def _heuristic_failure_detection(self, trace: dict, experiment: ExperimentDesign) -> str | None:
         """Heuristic failure detection without LLM."""
         response = trace.get("response", "").lower()
 
@@ -501,55 +568,25 @@ If a failure occurred, describe it briefly. If no failure, respond with {"failur
         if not self.graph:
             return
 
-        model_meta = self._model_metadata()
-        # Create run node
-        run_node = Node(
-            node_type=NodeType.RUN,
-            data={
-                "experiment_id": result.experiment_id,
-                "total_runs": result.total_runs,
-                "failures_triggered": result.failures_triggered,
-                "reproduction_rate": result.reproduction_rate,
-                "hypothesis_validated": result.hypothesis_validated,
-                "successful_runs": result.successful_runs,
-                "total_tokens": result.total_tokens,
-                "total_duration_ms": result.total_duration_ms,
-                "notes": result.notes,
-                **model_meta,
-            },
-        )
-        self.graph.add_node(run_node)
-
-        # Update experiment node with outcome metrics
-        self.graph.update_node_data(
-            result.experiment_id,
-            {
-                "total_runs": result.total_runs,
-                "failures_triggered": result.failures_triggered,
-                "reproduction_rate": result.reproduction_rate,
-                "hypothesis_validated": result.hypothesis_validated,
-                "successful_runs": result.successful_runs,
-                "total_tokens": result.total_tokens,
-                "total_duration_ms": result.total_duration_ms,
-            },
-        )
-
-        # Link experiment to run for lineage queries
-        self.graph.link(result.experiment_id, run_node.id, EdgeRelation.EXECUTED_AS)
+        self.graph.record_attempts(result, self._model_metadata())
 
     def _model_metadata(self) -> dict[str, Any]:
         """Return model metadata if available."""
         if not self.model_client:
             return {}
         return {
-            "model_provider": self.model_client.provider,
-            "model_name": self.model_client.default_model,
+            "model_provider": getattr(self.model_client, "provider", "unknown"),
+            "model_name": getattr(self.model_client, "default_model", "unknown"),
         }
 
     def _result_to_dict(self, result: ExperimentResult) -> dict:
         """Convert result to dictionary."""
         return {
             "id": result.id,
+            "requested_runs": result.requested_runs,
+            "stop_reason": result.stop_reason,
+            "unattempted_cases": result.unattempted_cases,
+            "attempts": [r.summary() for r in result.runs],
             "experiment_id": result.experiment_id,
             "hypothesis_id": result.hypothesis_id,
             "total_runs": result.total_runs,
