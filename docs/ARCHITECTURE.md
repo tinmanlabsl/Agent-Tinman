@@ -22,17 +22,17 @@ This document describes Tinman's system architecture, component interactions, an
 
 ## Tinman ecosystem
 
-This is the target architecture. Four existing projects keep their identities. Three planned Tinman repositories will own the parts that work across agent frameworks. The internal design of Agent Tinman remains in this repository.
+Seven repositories share portable evidence formats. The evaluator, skills and specification are standalone previews. The two OpenClaw integrations remain optional. Each project tracks release work in its improvement checklist.
 
 | Repository | Status | Responsibility |
 |---|---|---|
-| `Agent-Tinman` | Retain | Investigate failures, preserve evidence, propose interventions and verify changes. |
-| `tinman-eval` | Create | Run portable cases, score observations and export comparable results for any agent with a compatible adapter or trace. |
-| `tinman-skills` | Create | Provide reusable skills for capturing observations, monitoring sessions, applying local policy checks and emitting sanitized events. |
-| `tinman-spec` | Create | Own versioned schemas, example records, compatibility rules and conformance tests. |
-| `oilcan` | Retain | Inspect files and event streams from any compatible producer in both viewer modes. |
-| `tinman-openclaw-eval` | Retain | Supply the optional OpenClaw evaluation pack, category mappings and legacy evaluation interface. |
-| `openclaw-skill-tinman` | Retain | Translate OpenClaw sessions, workspace settings and host commands into portable observations and skills. |
+| [Agent-Tinman](https://github.com/tinmanlabsl/Agent-Tinman) | Standalone | Investigate failures, preserve evidence, propose interventions and verify changes. |
+| [tinman-eval](https://github.com/tinmanlabsl/tinman-eval) | Standalone preview | Run portable cases, score observations and export comparable results for any agent with a compatible adapter or trace. |
+| [tinman-skills](https://github.com/tinmanlabsl/tinman-skills) | Standalone preview | Provide reusable skills for capturing observations, monitoring sessions, applying local policy checks and emitting sanitized events. |
+| [tinman-spec](https://github.com/tinmanlabsl/tinman-spec) | Standalone preview | Own versioned schemas, example records, compatibility rules and conformance tests. |
+| [oilcan](https://github.com/tinmanlabsl/oilcan) | Standalone | Inspect files and event streams from any compatible producer in both viewer modes. |
+| [tinman-openclaw-eval](https://github.com/tinmanlabsl/tinman-openclaw-eval) | Optional integration | Supply the optional OpenClaw evaluation pack, category mappings and legacy evaluation interface. |
+| [openclaw-skill-tinman](https://github.com/tinmanlabsl/openclaw-skill-tinman) | Optional integration | Translate OpenClaw sessions, workspace settings and host commands into portable observations and skills. |
 
 ### How components work together
 

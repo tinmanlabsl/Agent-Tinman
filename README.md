@@ -30,6 +30,8 @@
 
 Agent Tinman investigates why an agent failed, links a proposed change to the original evidence and tests that change against a control. The local workflow accepts files from compatible agents without an OpenClaw account, a hosted service or provider keys.
 
+Use [Tinman Eval](https://github.com/tinmanlabsl/tinman-eval) to score recorded behavior and [Tinman Skills](https://github.com/tinmanlabsl/tinman-skills) to capture observations. Both work independently of OpenClaw. The [Tinman specification](https://github.com/tinmanlabsl/tinman-spec) defines the records. The standalone evaluator runs with `python -m agent_eval_core`. The legacy `tinman-eval` command belongs to the optional OpenClaw package.
+
 ## Try a recorded failure
 
 From this checkout, install the current code and run the local examples.
