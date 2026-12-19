@@ -44,7 +44,7 @@ The booking example starts with an empty calendar and a false confirmation. The 
 
 [Offline investigation](docs/OFFLINE.md) · [Architecture](docs/ARCHITECTURE.md) · [Improvement checklist](IMPROVEMENTS.md)
 
-The HTTP review service currently supports one worker. Imported evidence cannot authorize an action. Deployment defaults to a dry run. The only writable test target is an in-memory fixture.
+The [HTTP review service](docs/PRODUCTION.md) currently supports one worker. Run `alembic upgrade head` against a backed-up PostgreSQL database before using an existing installation. Revision 0003 adds the validity fields required for graph queries. Imported evidence cannot authorize an action. Deployment defaults to a dry run. The only writable test target is an in-memory fixture.
 
 ## Core Capabilities
 

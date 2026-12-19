@@ -33,4 +33,4 @@ Open review.jsonl in Oil Can. The unchanged and corrected candidates share the s
 
 Provider-backed instances require an explicit TINMAN_ENABLE_PROVIDER=1, the CLI provider configuration and a request with source set to observed. Keep the service on a private operator-controlled interface. Live provider integration has not been certified.
 
-Use the operator header for observed research, provider discussion, report access and conversation reset. These restrictions apply to the HTTP service. Local CLI inspection remains account-free.
+Use the operator header for observed research, provider discussion, report access and conversation reset. Configuring a token also protects demo research, discussions, status and mode inspection. Provider and production instances require an operator token and durable decision storage. See the [service guide](PRODUCTION.md) for storage checks. These restrictions apply to the HTTP service. Local CLI inspection remains account-free.

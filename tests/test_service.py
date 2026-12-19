@@ -158,3 +158,111 @@ async def test_bound_local_write(monkeypatch, tmp_path, scenario):
         if scenario == "timeout":
             assert (await client.post(path, json=body)).status_code == 404
         assert not app.state.decisions.pending
+
+
+@pytest.mark.parametrize("scenario", ["conflict", "audit_failure"])
+async def test_one_durable_decision(monkeypatch, tmp_path, scenario):
+    from tinman.agents.base import AgentContext
+    from tinman.agents.intervention_engine import Intervention, InterventionEngine, LocalTarget
+    from tinman.config.modes import OperatingMode
+
+    monkeypatch.setenv("TINMAN_APPROVAL_TOKEN", "local-test")
+    monkeypatch.setenv("TINMAN_APPROVAL_AUDIT", str(tmp_path / "audit.db"))
+    monkeypatch.setenv("TINMAN_DATABASE_URL", f"sqlite:///{tmp_path}/service.db")
+    app = create_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://local",
+            headers={"Authorization": "Bearer local-test"},
+        ) as client,
+    ):
+        decisions = app.state.decisions
+        runner = InterventionEngine(approval_handler=get_tinman_service().approval_handler)
+        target = LocalTarget()
+        task = asyncio.create_task(
+            runner.deploy_intervention(
+                AgentContext(OperatingMode.LAB),
+                Intervention(name="local"),
+                sandbox=target,
+                approval_timeout=4,
+            )
+        )
+        for _ in range(100):
+            if decisions.pending or task.done():
+                break
+            await asyncio.sleep(0.005)
+        (key,) = decisions.pending
+        path = f"/approvals/{key}/decide"
+        if scenario == "audit_failure":
+            decisions.db.execute("PRAGMA query_only=ON")
+            assert (await client.get("/ready")).status_code == 503
+            resp = await client.post(path, json={"decision": "approved"})
+            assert resp.status_code == 503 and "sqlite" not in resp.text.lower()
+            assert not (await asyncio.wait_for(task, 1))["applied"]
+            assert not target.history
+            assert decisions.db.execute("SELECT COUNT(*) FROM decisions").fetchone() == (0,)
+        else:
+            opts = ["approved", "rejected"]
+            choices = await asyncio.gather(*(client.post(path, json={"decision": d}) for d in opts))
+            assert sorted(x.status_code for x in choices) == [200, 409]
+            winning = next(i for i, resp in enumerate(choices) if resp.status_code == 200)
+            result = await task
+            assert result["applied"] is (opts[winning] == "approved")
+            assert len(target.history) == int(result["applied"])
+            assert decisions.db.execute("SELECT decision FROM decisions").fetchall() == [
+                (opts[winning],)
+            ]
+            receipt = choices[winning].json()["receipt"]
+    if scenario == "conflict":
+        app = create_app()
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://local",
+                headers={"Authorization": "Bearer local-test"},
+            ) as client,
+        ):
+            response = await client.post(path, json={"decision": opts[winning]})
+            assert response.json()["receipt"] == receipt
+            assert not app.state.decisions.pending
+
+
+@pytest.mark.parametrize("mode", ["production", "invalid-mode"])
+async def test_reject_invalid_service_configuration(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("TINMAN_DATABASE_URL", f"sqlite:///{tmp_path}/service.db")
+    monkeypatch.setenv("TINMAN_MODE", mode)
+    monkeypatch.delenv("TINMAN_APPROVAL_TOKEN", raising=False)
+    app = create_app()
+    with pytest.raises(RuntimeError):
+        async with app.router.lifespan_context(app):
+            pass
+
+
+async def test_service_authority_and_readiness(tmp_path, monkeypatch):
+    from sqlalchemy import text
+
+    monkeypatch.setenv("TINMAN_DATABASE_URL", f"sqlite:///{tmp_path}/service.db")
+    monkeypatch.setenv("TINMAN_APPROVAL_TOKEN", "local-test")
+    app = create_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://local"
+        ) as client,
+    ):
+        assert (await client.get("/ready")).status_code == 200
+        assert (await client.get("/status")).status_code == 401
+        assert (await client.post("/research/cycle", json={})).status_code == 401
+        assert (await client.post("/discuss", json={"message": "test"})).status_code == 401
+        assert (
+            await client.get("/status", headers={"Authorization": "Bearer local-test"})
+        ).status_code == 200
+        resp = await client.get("/live", headers={"Origin": "https://unrelated.invalid"})
+        assert "access-control-allow-origin" not in resp.headers
+        with get_tinman_service().db.engine.begin() as conn:
+            conn.execute(text("DROP TABLE replay_evidence"))
+        assert (await client.get("/ready")).status_code == 503
+        assert (await client.get("/live")).status_code == 200

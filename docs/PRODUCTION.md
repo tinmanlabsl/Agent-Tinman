@@ -1,189 +1,55 @@
-# Production Deployment Guide
+# Service operation and release checks
 
-See [offline investigation](OFFLINE.md) for the synthetic booking example, evidence retention and current approval limits.
+The current service supports one process and one operator. Pending reviews live in that process. The SQLite decision log retains committed receipts across restarts. A provider and production database are optional for [offline investigation](OFFLINE.md). Keep external execution disabled until the target and its permissions have been reviewed.
 
-This document covers deploying Tinman in a production environment with full safety controls, observability, and operational tooling.
+## Isolated service check
 
-## Prerequisites
-
-- Python 3.10+
-- PostgreSQL 13+ (for persistence)
-- Docker (optional, for containerized deployment)
-
-## Quick Production Setup
+Run from the checkout using a fresh virtual environment. Set `TINMAN_APPROVAL_TOKEN` through a private environment or secret manager. Use an empty, private temporary directory for the two SQLite files in this example.
 
 ```bash
-# Install with all dependencies
-pip install AgentTinman[all]
-
-# Set required environment variables
-export ANTHROPIC_API_KEY=your-key
-export TINMAN_DATABASE_URL=postgresql://user:pass@localhost/tinman
-export TINMAN_MODE=shadow
-
-# Initialize database
-alembic upgrade head
-
-# Start service
-tinman serve --host 0.0.0.0 --port 8000
+python -m pip install '.[service]'
+export TINMAN_MODE=lab
+export TINMAN_ENABLE_PROVIDER=0
+export TINMAN_DATABASE_URL=sqlite:///fixture.db
+export TINMAN_APPROVAL_AUDIT=decisions.db
+export TINMAN_OPERATOR=local-reviewer
+uvicorn tinman.service.app:app --workers 1 --host 127.0.0.1 --port 8000
 ```
 
-## Database Setup
+Open the API reference at `/docs` on that local instance. A configured token protects status, mode, research and discussion. Reports, resets, transitions and decisions always require the operator. Supply the token as an Authorization Bearer header. Keep both database files private. The host needs to provide transport security and network access controls if the service is exposed beyond loopback.
 
-### Alembic Migrations
+## Database setup
 
-Tinman uses Alembic for database migrations:
+Back up the graph database and decision log before migration. Stop writers. Restore to a disposable database first. Set `TINMAN_DATABASE_URL` to the intended copy before running `alembic current` and `alembic upgrade head` from the repository root. Alembic tracks migrations separately from tables created directly by the SDK. Inspect unversioned installations and reconcile their schema before using migrations.
 
-```bash
-# Run all migrations
-alembic upgrade head
+| Revision | Change | Rollback implications |
+|---|---|---|
+| 0001 | Creates graph nodes and edges plus application and audit tables | Preserve a database backup |
+| 0002 | Adds replay evidence for synthetic attempts | Downgrade drops replay data. Restore a backup to recover it |
+| 0003 | Adds missing PostgreSQL edge validity fields, backfills from creation time and indexes the range | Downgrade leaves additive fields in place to preserve existing validity history |
 
-# Check current version
-alembic current
+The backfill can hold a table lock. Measure its duration on a representative copy before scheduling a maintenance window. For a reproducible recovery check run `python scripts/check_postgres.py` as a non-root user with the PostgreSQL server and client tools on PATH. It creates a separate password-protected loopback cluster and tests a populated upgrade, linked replay retrieval, downgrade, re-upgrade and backup restore. The test never selects a configured application database.
 
-# Generate new migration
-alembic revision --autogenerate -m "description"
+## Readiness and operating limits
 
-# Rollback one version
-alembic downgrade -1
-```
+| Route | Meaning |
+|---|---|
+| `GET /live` | Process responds |
+| `GET /ready` | Service initialized, required graph queries work and configured review storage is available. The probe does not guarantee a future write will succeed |
+| `GET /health` | Component status. A provider-free instance can report degraded while the offline path is ready |
+| `GET /status` | Current mode, identity, evidence origin, provider and replay capability |
+| `POST /research/cycle` | Explicit demo or observed source. Check the partial flag and attempt outcomes |
+| `GET /approvals/pending` | Requests waiting in this worker |
+| `POST /approvals/{id}/decide` | An identical retry returns the prior receipt. A conflict is rejected. An audit failure denies the waiting action |
+| `GET /report` | Operator-only local report |
 
-### Required Tables
+Production mode requires persistent storage. A provider-enabled instance or production instance also requires a token and a durable audit path. Invalid service modes prevent startup. Keep provider execution opt-in. The local revision target is a test fixture. Approval of a plan alone does not establish that it was applied or verified.
 
-The initial migration creates:
+Drain pending requests before restart, credential rotation or rollback. Stop the worker and confirm any waiting operation was cancelled. Recover the database and audit file as a consistent pair. After restart validate readiness, the expected schema revision, previously issued receipts and a recorded synthetic case. Keep external effects disabled if any check fails.
 
-- `hypotheses` - Generated research hypotheses
-- `experiments` - Experiment definitions and results
-- `failures` - Discovered failure modes
-- `interventions` - Proposed interventions
-- `simulations` - Simulation results
-- `memory_nodes` - Knowledge graph nodes
-- `memory_edges` - Knowledge graph relationships
-- `audit_logs` - Immutable audit trail
-- `approval_decisions` - Human approval records
-- `mode_transitions` - Mode change history
-- `tool_executions` - Tool call records
+## Additional integrations
 
-## Service Mode
-
-### FastAPI Endpoints
-
-Start the HTTP service:
-
-```bash
-tinman serve --host 0.0.0.0 --port 8000
-```
-
-**Available endpoints:**
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/health` | GET | Health check with component status |
-| `/ready` | GET | Kubernetes readiness probe |
-| `/live` | GET | Kubernetes liveness probe |
-| `/status` | GET | Current Tinman state |
-| `/research/cycle` | POST | Run a research cycle |
-| `/approvals/pending` | GET | List pending approvals |
-| `/approvals/{id}/decide` | POST | Decide on approval |
-| `/discuss` | POST | Interactive discussion |
-| `/report` | GET | Generate report |
-| `/mode` | GET | Current mode |
-| `/mode/transition` | POST | Transition modes |
-| `/metrics` | GET | Prometheus metrics |
-
-### Docker Deployment
-
-```dockerfile
-FROM python:3.11-slim
-
-WORKDIR /app
-COPY . .
-RUN pip install -e .[all]
-
-ENV TINMAN_MODE=shadow
-EXPOSE 8000
-
-CMD ["uvicorn", "tinman.service.app:app", "--host", "0.0.0.0", "--port", "8000"]
-```
-
-```yaml
-# docker-compose.yml
-version: '3.8'
-
-services:
-  tinman:
-    build: .
-    ports:
-      - "8000:8000"
-      - "9090:9090"  # Prometheus metrics
-    environment:
-      - TINMAN_MODE=shadow
-      - TINMAN_DATABASE_URL=postgresql://postgres:postgres@db/tinman
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
-    depends_on:
-      - db
-
-  db:
-    image: postgres:15
-    environment:
-      - POSTGRES_PASSWORD=postgres
-      - POSTGRES_DB=tinman
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-
-volumes:
-  pgdata:
-```
-
-### Kubernetes Deployment
-
-```yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: tinman
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: tinman
-  template:
-    metadata:
-      labels:
-        app: tinman
-    spec:
-      containers:
-        - name: tinman
-          image: tinman:latest
-          ports:
-            - containerPort: 8000
-            - containerPort: 9090
-          env:
-            - name: TINMAN_MODE
-              value: "shadow"
-            - name: TINMAN_DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: tinman-secrets
-                  key: database-url
-          readinessProbe:
-            httpGet:
-              path: /ready
-              port: 8000
-            initialDelaySeconds: 10
-          livenessProbe:
-            httpGet:
-              path: /live
-              port: 8000
-            initialDelaySeconds: 30
-          resources:
-            requests:
-              memory: "512Mi"
-              cpu: "500m"
-            limits:
-              memory: "2Gi"
-              cpu: "2000m"
-```
+The sections below describe integration options. Validate each separately before relying on an optional cost control, metric or report.
 
 ## Cost Controls
 
@@ -363,6 +229,69 @@ result = await guarded_call(
 ## Trace Ingestion
 
 ### Supported Formats
+
+- OpenTelemetry (OTLP)
+- Datadog APM
+- AWS X-Ray
+- Generic JSON
+
+### Example: OTLP Integration
+
+```python
+from tinman.ingest import OTLPAdapter, parse_traces
+
+# From OTLP collector
+adapter = OTLPAdapter()
+traces = list(adapter.parse(otlp_data))
+
+# Analyze for failures
+for trace in traces:
+    for span in trace.error_spans:
+        print(f"Error: {span.name} - {span.status_message}")
+```
+
+### Auto-Detection
+
+```python
+from tinman.ingest import parse_traces
+
+# Automatically detects format
+traces = parse_traces(unknown_data)
+```
+
+## Reporting
+
+### Generate Reports
+
+```python
+from tinman.reporting import (
+    ExecutiveSummaryReport,
+    TechnicalAnalysisReport,
+    ComplianceReport,
+    export_report,
+    ReportFormat,
+)
+
+# Executive summary
+exec_gen = ExecutiveSummaryReport(graph=tinman.graph)
+exec_report = await exec_gen.generate(
+    period_start=week_ago,
+    period_end=now,
+)
+
+# Export
+export_report(exec_report, "report.html", ReportFormat.HTML)
+```
+
+### Report Types
+
+| Type | Audience | Content |
+|------|----------|---------|
+| Executive | Leadership | KPIs, trends, risk score |
+| Technical | Engineering | Failure details, triggers, patterns |
+| Compliance | Audit | Approvals, transitions, violations |
+
+## Supported Formats
 
 - OpenTelemetry (OTLP)
 - Datadog APM

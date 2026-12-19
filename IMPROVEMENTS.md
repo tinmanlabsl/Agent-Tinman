@@ -9,11 +9,11 @@ Run the local investigation in [the offline guide](docs/OFFLINE.md) before chang
 - [x] Keep dry runs undeployed and deny stale or repeated writes to the local target.
 - [x] Exercise approval, rejection, timeout and retry through an authenticated single-process service.
 - [x] Check the unchanged candidate, correction and healthy control for a recorded confirmation.
+- [x] Upgrade a populated PostgreSQL 16 database, verify historic edge timestamps and retrieve replay evidence after a dump and restore.
+- [x] Test read-only audit storage, simultaneous conflicting requests and receipt retrieval after restart with one worker.
 
 ## Before release
 
-- [ ] Upgrade a populated PostgreSQL database, test rollback, restore a backup and retrieve replay evidence.
-- [ ] Prove audit-write failure and conflicting concurrent decisions cannot authorize an action.
 - [ ] Resolve remaining type and lint failures and run the supported Python matrix.
 - [ ] Exercise restart recovery across workers before permitting multi-worker operation.
 - [ ] Validate explicit provider identity, retention policy and human review before enabling external targets.

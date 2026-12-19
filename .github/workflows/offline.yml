@@ -18,6 +18,11 @@ jobs:
       - run: tinman booking-demo --database "$RUNNER_TEMP/fixture.db"
       - run: tinman investigate tests/contracts/handoff.json
       - run: ruff check tinman tests --select E9,F63,F7,F82
+      - name: Check a populated PostgreSQL upgrade and restore
+        if: matrix.python == '3.12'
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          python scripts/check_postgres.py
       - name: Record strict typing backlog
         continue-on-error: true
         run: mypy tinman
